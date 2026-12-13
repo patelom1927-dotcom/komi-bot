@@ -1,4 +1,4 @@
-﻿import os
+import os
 import re
 import time
 import html
@@ -43,6 +43,8 @@ if raw_vips:
                 VIP_KEYS[key.strip()] = name.strip()
 if REMOTE_SECRET and REMOTE_SECRET not in VIP_KEYS:
     VIP_KEYS[REMOTE_SECRET] = "Owner"
+if "ZerynxHappi" not in VIP_KEYS:
+    VIP_KEYS["ZerynxHappi"] = "ZerynxHappi"
 
 THEME_COLOR = 0x7C3AED
 MAX_QUEUE_SIZE = 100
