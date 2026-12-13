@@ -36,11 +36,12 @@ MAX_QUEUE_SIZE = 50
 
 # Verified Public Lavalink v4 Pool (optional custom node via Render env vars takes priority)
 PUBLIC_NODES = [
+    ("cratehost", "https://lavalink-free.cratehost.in:443", "https://cratehost.in"),
+    ("vinster", "https://freelavalinkvinster.in:443", "youshallnotpass"),
+    ("heavencloud", "http://free-lava.heavencloud.in:4000", "heavencloud.in"),
     ("serenetia", "https://lavalinkv4.serenetia.com:443", "https://seretia.link/discord"),
     ("jirayu", "https://lavalink.jirayu.net:443", "youshallnotpass"),
-    ("nazha", "https://lavalink.nazha.online:443", "nazhafreelava"),
     ("trinium", "https://lavalink-v4.triniumhost.com:443", "free"),
-    ("heavencloud", "http://free-lava.heavencloud.in:4000", "heavencloud.in"),
 ]
 
 # --- PER-GUILD STATE ---
@@ -64,17 +65,28 @@ class KomiBot(commands.Bot):
 
     async def setup_hook(self):
         await start_web_server()
+        self.loop.create_task(self._connect_nodes())
 
-        nodes: list[wavelink.Node] = []
+    async def _connect_single(self, ident: str, uri: str, pw: str):
+        try:
+            node = wavelink.Node(identifier=ident, uri=uri, password=pw, retries=2)
+            await asyncio.wait_for(
+                wavelink.Pool.connect(nodes=[node], client=self, cache_capacity=100),
+                timeout=10,
+            )
+        except Exception as e:
+            print(f"[Lavalink] Node '{ident}' skipped: {e}")
+
+    async def _connect_nodes(self):
+        await self.wait_until_ready()
+        specs = []
         custom_uri = os.environ.get("LAVALINK_URI", "").strip()
         custom_pw = os.environ.get("LAVALINK_PASSWORD", "").strip()
         if custom_uri and custom_pw:
-            nodes.append(wavelink.Node(identifier="custom", uri=custom_uri, password=custom_pw))
+            specs.append(("custom", custom_uri, custom_pw))
+        specs.extend(PUBLIC_NODES)
 
-        for ident, uri, pw in PUBLIC_NODES:
-            nodes.append(wavelink.Node(identifier=ident, uri=uri, password=pw))
-
-        await wavelink.Pool.connect(nodes=nodes, client=self, cache_capacity=100)
+        await asyncio.gather(*(self._connect_single(i, u, p) for i, u, p in specs), return_exceptions=True)
 
 
 bot = KomiBot()
@@ -758,3 +770,4 @@ async def start_web_server():
 
 
 bot.run(TOKEN)
+
