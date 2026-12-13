@@ -1,3 +1,4 @@
-﻿discord.py[voice]==2.4.0
-yt-dlp
-aiohttp
+﻿discord.py[voice]>=2.5.0
+yt-dlp>=2026.1.1
+aiohttp>=3.9.0
+davey>=0.1.0
