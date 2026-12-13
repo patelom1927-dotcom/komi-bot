@@ -52,7 +52,7 @@ YDL_OPTS = {
     "quiet": True,
     "no_warnings": True,
     "default_search": "ytsearch",
-    "source_address": "0.0.0.0",
+    "source_address": "0.0.0.0", "extractor_args": {"youtube": {"player_client": ["tv_embedded", "ios", "mweb"]}},
 }
 
 FFMPEG_OPTS = {
@@ -646,3 +646,4 @@ async def main():
 
 
 asyncio.run(main())
+
