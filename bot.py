@@ -384,7 +384,7 @@ class PlayerPanel(discord.ui.LayoutView):
         if len(player.queue) > 0:
             meta.append(f"{len(player.queue)} queued")
 
-        container.add_item(discord.ui.TextDisplay(f"-# {'  \u00b7  '.join(meta)}"))
+        container.add_item(discord.ui.TextDisplay(f"-# {('  ' + chr(0x00b7) + '  ').join(meta)}"))
         self.add_item(container)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
