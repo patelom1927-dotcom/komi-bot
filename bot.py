@@ -223,15 +223,77 @@ def _pick_progressive_url(info: dict) -> str:
     return info["url"]
 
 
+PIPED_APIS = [
+    "https://pipedapi.kavin.rocks",
+    "https://pipedapi.adminforge.de",
+    "https://api.piped.yt",
+]
+
+
+async def extract_via_piped(query: str) -> dict | None:
+    """Fallback to Piped public YouTube audio mirrors when SoundCloud tracks are DRM-locked."""
+    clean_q = query
+    for api in PIPED_APIS:
+        try:
+            async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0"}) as session:
+                search_url = f"{api}/search?q={quote_plus(clean_q)}&filter=music_songs"
+                async with session.get(search_url, timeout=aiohttp.ClientTimeout(total=4)) as resp:
+                    if resp.status != 200:
+                        continue
+                    data = await resp.json()
+                    items = data.get("items") or []
+                    if not items:
+                        continue
+                    vid_path = items[0].get("url", "")
+                    vid_id = vid_path.split("v=")[-1] if "v=" in vid_path else vid_path.strip("/")
+                    if not vid_id:
+                        continue
+
+                stream_api = f"{api}/streams/{vid_id}"
+                async with session.get(stream_api, timeout=aiohttp.ClientTimeout(total=5)) as sresp:
+                    if sresp.status != 200:
+                        continue
+                    sdata = await sresp.json()
+                    audio_streams = [
+                        s for s in (sdata.get("audioStreams") or [])
+                        if s.get("url") and not s.get("videoOnly", True)
+                    ]
+                    if not audio_streams:
+                        continue
+                    audio_streams.sort(key=lambda s: s.get("bitrate") or 0, reverse=True)
+                    return {
+                        "stream_url": audio_streams[0]["url"],
+                        "title": sdata.get("title") or items[0].get("title", "Unknown Track"),
+                        "artist": sdata.get("uploader") or items[0].get("uploaderName", ""),
+                        "duration": format_duration(sdata.get("duration") or items[0].get("duration")),
+                        "thumbnail": sdata.get("thumbnailUrl") or items[0].get("thumbnail", ""),
+                        "url": f"https://www.youtube.com/watch?v={vid_id}",
+                    }
+        except Exception:
+            continue
+    return None
+
+
 def extract_audio(query: str) -> dict:
-    with yt_dlp.YoutubeDL(build_ydl_opts()) as ydl:
+    opts = build_ydl_opts()
+    opts["default_search"] = "scsearch5"
+    opts["ignoreerrors"] = True
+    with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(query, download=False)
+        if not info:
+            raise ValueError("Track unavailable or DRM protected")
         if "entries" in info:
-            entries = [e for e in info["entries"] if e and e.get("url")]
+            entries = [
+                e for e in info["entries"]
+                if e and e.get("url") and not e.get("drm")
+            ]
             if not entries:
-                raise ValueError("No playable results found")
+                raise ValueError("All SoundCloud matches are DRM protected")
             full_tracks = [e for e in entries if (e.get("duration") or 0) > 45]
             info = full_tracks[0] if full_tracks else entries[0]
+
+        if info.get("drm"):
+            raise ValueError("DRM protected track")
 
         stream_url = _pick_progressive_url(info)
         return {
@@ -247,7 +309,13 @@ def extract_audio(query: str) -> dict:
 async def resolve_and_extract(query: str) -> dict:
     resolved = await resolve_link(query)
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, extract_audio, resolved)
+    try:
+        return await loop.run_in_executor(None, extract_audio, resolved)
+    except Exception:
+        piped_res = await extract_via_piped(resolved)
+        if piped_res:
+            return piped_res
+        raise
 
 
 async def prefetch_next(guild_id: int):
@@ -802,3 +870,4 @@ async def main():
 
 
 asyncio.run(main())
+
