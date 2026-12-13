@@ -51,7 +51,7 @@ YDL_OPTS = {
     "noplaylist": True,
     "quiet": True,
     "no_warnings": True,
-    "default_search": "ytsearch",
+    "default_search": "scsearch1", "no_check_certificate": True, "cookiefile": "/etc/secrets/cookies.txt" if os.path.exists("/etc/secrets/cookies.txt") else None,
     "source_address": "0.0.0.0", "extractor_args": {"youtube": {"player_client": ["tv_embedded", "ios", "mweb"]}},
 }
 
@@ -107,6 +107,20 @@ def clear_dj(guild_id: int):
 # --- LINK & AUDIO EXTRACTION ---
 
 async def resolve_link(query: str) -> str:
+    if ("youtube.com/" in query or "youtu.be/" in query) and not os.path.exists("/etc/secrets/cookies.txt"):
+        try:
+            oembed = f"https://www.youtube.com/oembed?url={query}&format=json"
+            async with aiohttp.ClientSession() as session:
+                async with session.get(oembed, timeout=aiohttp.ClientTimeout(total=4)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        title = data.get("title", "")
+                        author = data.get("author_name", "").replace(" - Topic", "")
+                        if title:
+                            return f"{title} {author}".strip()
+        except Exception:
+            pass
+        return query
     if not ("open.spotify.com" in query or "music.apple.com" in query):
         return query
     try:
@@ -646,4 +660,5 @@ async def main():
 
 
 asyncio.run(main())
+
 
