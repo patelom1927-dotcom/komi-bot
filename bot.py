@@ -1590,5 +1590,22 @@ async def start_web_server():
     await site.start()
 
 
+
+@bot.command(name="join", aliases=["connect", "j"])
+async def join(ctx):
+    if not ctx.author.voice or not ctx.author.voice.channel:
+        return await ctx.send("\u25c8  join a voice channel first")
+    channel = ctx.author.voice.channel
+    vc = ctx.voice_client
+    if vc:
+        if getattr(vc, "channel", None) and vc.channel.id == channel.id:
+            return await ctx.send(f"\u25c8  already in **{channel.name}**")
+        await vc.move_to(channel)
+        return await ctx.send(f"\u25c8  moved to **{channel.name}**")
+    vc = await channel.connect(cls=wavelink.Player, self_deaf=True)
+    if hasattr(vc, "home"):
+        vc.home = ctx.channel
+    await ctx.send(f"\u25c8  joined **{channel.name}**")
+
 bot.run(TOKEN)
 
