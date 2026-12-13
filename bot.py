@@ -4,6 +4,7 @@ import time
 import html
 import random
 import string
+import secrets
 import asyncio
 from urllib.parse import quote_plus
 import aiohttp
@@ -31,8 +32,21 @@ else:
 
 REMOTE_SECRET = os.environ.get("REMOTE_SECRET", "").strip()
 
+# VIP_KEYS format in Render: "Zeryn:pass1,Khushi:pass2" (REMOTE_SECRET also works as fallback VIP)
+VIP_KEYS: dict[str, str] = {}
+raw_vips = os.environ.get("VIP_KEYS", "").strip()
+if raw_vips:
+    for entry in raw_vips.split(","):
+        if ":" in entry:
+            name, key = entry.split(":", 1)
+            if name.strip() and key.strip():
+                VIP_KEYS[key.strip()] = name.strip()
+if REMOTE_SECRET and REMOTE_SECRET not in VIP_KEYS:
+    VIP_KEYS[REMOTE_SECRET] = "Owner"
+
 THEME_COLOR = 0x7C3AED
 MAX_QUEUE_SIZE = 100
+GUEST_QUEUE_CAP = 5
 
 PUBLIC_NODES = [
     ("cratehost", "https://lavalink-free.cratehost.in:443", "https://cratehost.in"),
@@ -43,13 +57,17 @@ PUBLIC_NODES = [
 
 # --- PER-GUILD STATE ---
 sync_sessions: dict[int, dict] = {}
-pending_codes: dict[str, dict] = {}
 dj_locks: dict[int, dict] = {}
-active_player_msg: dict[int, dict] = {}  # guild_id -> {channel_id, message_id, title, artist, uri}
+active_player_msg: dict[int, dict] = {}
 guild_text_channels: dict[int, int] = {}
 guild_fx: dict[int, str] = {}
 guild_247: set[int] = set()
 guild_autoplay: set[int] = set()
+
+# Unified Room & Remote Session State
+active_rooms: dict[str, dict] = {}      # code -> {guild_id, vc_id, tc_id, host_token, host_name, vip_active, created}
+guild_room_code: dict[int, str] = {}    # guild_id -> code
+remote_sessions: dict[str, dict] = {}   # token -> {guild_id, name, role, code, is_vip}
 
 
 # --- BOT SUBCLASS ---
@@ -96,7 +114,7 @@ class KomiBot(commands.Bot):
 bot = KomiBot()
 
 
-# --- ACCESS, DJ & FORMATTING HELPERS ---
+# --- ACCESS, DJ & ROOM HELPERS ---
 
 def is_owner(user_id: int) -> bool:
     return user_id in OWNER_IDS
@@ -126,6 +144,36 @@ def set_dj(guild_id: int, user_id: int, name: str, source: str):
 def clear_dj(guild_id: int):
     dj_locks.pop(guild_id, None)
     sync_sessions.pop(guild_id, None)
+
+
+def close_guild_room(guild_id: int):
+    code = guild_room_code.pop(guild_id, None)
+    if code:
+        active_rooms.pop(code, None)
+    stale = [tok for tok, s in remote_sessions.items() if s["guild_id"] == guild_id and not s["is_vip"]]
+    for tok in stale:
+        remote_sessions.pop(tok, None)
+
+
+def trigger_vip_takeover(guild_id: int, vip_name: str):
+    """Demote any Temp Host to Guest and auto-downgrade non-VIP Metrolist to queue mode."""
+    code = guild_room_code.get(guild_id)
+    if code and code in active_rooms:
+        room = active_rooms[code]
+        old_host_tok = room.get("host_token")
+        if old_host_tok and old_host_tok in remote_sessions and not remote_sessions[old_host_tok]["is_vip"]:
+            remote_sessions[old_host_tok]["role"] = "guest"
+        room["host_token"] = None
+        room["host_name"] = vip_name
+        room["vip_active"] = True
+
+    dj = dj_locks.get(guild_id)
+    if dj and not is_owner(dj["user_id"]):
+        dj_locks.pop(guild_id, None)
+
+    ms = sync_sessions.get(guild_id)
+    if ms and not is_owner(ms["user_id"]):
+        ms["mode"] = "queue"
 
 
 def format_ms(ms: int | None) -> str:
@@ -168,17 +216,15 @@ def loop_label(mode: wavelink.QueueMode) -> str:
     return "off"
 
 
-# --- COMPONENTS V2 UI ENGINE (NATIVE GLASS PANELS & QUIET-LUXURY PILLS) ---
+# --- COMPONENTS V2 UI ENGINE ---
 
 class SubtleReply(discord.ui.LayoutView):
-    """Minimal whisper-line reply with zero visual bloat."""
     def __init__(self, text: str):
         super().__init__(timeout=None)
         self.add_item(discord.ui.TextDisplay(f"-# {text}"))
 
 
 class AccentPanel(discord.ui.LayoutView):
-    """Clean dark purple-accented native Components V2 panel for queue, help, lyrics, nodes."""
     def __init__(self, header: str, body: str, footer: str | None = None):
         super().__init__(timeout=None)
         container = discord.ui.Container(accent_color=THEME_COLOR)
@@ -190,7 +236,6 @@ class AccentPanel(discord.ui.LayoutView):
 
 
 class ArchivedTrackView(discord.ui.LayoutView):
-    """Collapses finished player cards into a sleek muted single line."""
     def __init__(self, title: str, artist: str, uri: str | None):
         super().__init__(timeout=None)
         ref = f"[{title}]({uri})" if uri else title
@@ -198,7 +243,6 @@ class ArchivedTrackView(discord.ui.LayoutView):
 
 
 class PlayerPanel(discord.ui.LayoutView):
-    """Native Components V2 dark-purple music deck with embedded monochrome controls."""
     def __init__(
         self,
         guild_id: int,
@@ -234,7 +278,6 @@ class PlayerPanel(discord.ui.LayoutView):
 
         if interactive:
             container.add_item(discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small))
-
             row = discord.ui.ActionRow()
 
             btn_play = discord.ui.Button(
@@ -329,6 +372,7 @@ class PlayerPanel(discord.ui.LayoutView):
     async def _on_stop(self, interaction: discord.Interaction):
         gid = interaction.guild.id
         clear_dj(gid)
+        close_guild_room(gid)
         guild_fx.pop(gid, None)
         player: wavelink.Player | None = interaction.guild.voice_client
         await interaction.response.defer()
@@ -361,7 +405,7 @@ async def archive_old_panel(guild: discord.Guild):
         pass
 
 
-# --- AUDIO FILTERS (Lavalink v4 Native DSP) ---
+# --- AUDIO FILTERS ---
 
 async def apply_fx_preset(player: wavelink.Player, preset: str) -> str | None:
     preset = preset.strip().lower()
@@ -489,6 +533,19 @@ async def search_tracks(query: str) -> list[wavelink.Playable] | wavelink.Playli
     return await search_playable_mirror(q)
 
 
+async def fetch_lyrics_lrclib(query: str) -> dict | None:
+    try:
+        async with aiohttp.ClientSession(headers={"User-Agent": "KomiBot/1.0"}) as session:
+            url = f"https://lrclib.net/api/search?q={quote_plus(query)}"
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=6)) as resp:
+                if resp.status != 200:
+                    return None
+                items = await resp.json()
+        return next((i for i in items if i.get("plainLyrics")), None)
+    except Exception:
+        return None
+
+
 # --- VOICE CONNECTION HELPER ---
 
 async def connect_member_voice(member: discord.Member, guild: discord.Guild) -> tuple[wavelink.Player | None, str]:
@@ -601,6 +658,7 @@ async def on_wavelink_inactive_player(player: wavelink.Player):
         return
     if player.guild:
         clear_dj(player.guild.id)
+        close_guild_room(player.guild.id)
         guild_fx.pop(player.guild.id, None)
         await archive_old_panel(player.guild)
     await player.disconnect()
@@ -611,6 +669,13 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
     if member.bot:
         return
     gid = member.guild.id
+
+    # VIP joins VC -> auto-takeover if a room is open
+    if is_owner(member.id) and after.channel and before.channel != after.channel:
+        player: wavelink.Player | None = member.guild.voice_client
+        if player and player.channel == after.channel:
+            trigger_vip_takeover(gid, member.display_name)
+
     dj = dj_locks.get(gid)
     if dj and dj["user_id"] == member.id and before.channel and after.channel != before.channel:
         clear_dj(gid)
@@ -661,6 +726,13 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
             track.extras = {"requester": f"{after.display_name} · metrolist"}
 
             if session.get("mode") == "queue" and (player.playing or player.paused):
+                if not is_owner(after.id):
+                    user_queued = sum(
+                        1 for t in player.queue
+                        if (getattr(t.extras, "requester", "") or "").startswith(after.display_name)
+                    )
+                    if user_queued >= GUEST_QUEUE_CAP:
+                        return
                 if len(player.queue) < MAX_QUEUE_SIZE:
                     await player.queue.put_wait(track)
             else:
@@ -1003,17 +1075,8 @@ async def lyrics_cmd(ctx: commands.Context, *, query: str | None = None):
         query = f"{clean_title} {player.current.author}".strip()
 
     async with ctx.typing():
-        try:
-            async with aiohttp.ClientSession(headers={"User-Agent": "KomiBot/1.0"}) as session:
-                url = f"https://lrclib.net/api/search?q={quote_plus(query)}"
-                async with session.get(url, timeout=aiohttp.ClientTimeout(total=6)) as resp:
-                    if resp.status != 200:
-                        return await send_reply(ctx, "lyrics unreachable right now.", delete_after=6)
-                    items = await resp.json()
-        except Exception:
-            return await send_reply(ctx, "lyrics unreachable right now.", delete_after=6)
+        match = await fetch_lyrics_lrclib(query)
 
-    match = next((i for i in items if i.get("plainLyrics")), None)
     if not match:
         return await send_reply(ctx, f"no lyrics found for `{query}`.", delete_after=6)
 
@@ -1034,6 +1097,7 @@ async def stop(ctx: commands.Context):
         return await send_reply(ctx, reason, ephemeral=True)
 
     clear_dj(ctx.guild.id)
+    close_guild_room(ctx.guild.id)
     guild_fx.pop(ctx.guild.id, None)
     player: wavelink.Player | None = ctx.guild.voice_client
     if player:
@@ -1043,7 +1107,7 @@ async def stop(ctx: commands.Context):
     await send_reply(ctx, "■  session closed", delete_after=5)
 
 
-# --- DJ, METROLIST SYNC, NODES & HELP ---
+# --- UNIFIED ROOM, DJ, METROLIST SYNC, NODES & HELP ---
 
 @bot.hybrid_command(name="nodes", aliases=["node"], description="Check Lavalink audio node status")
 async def nodes_status(ctx: commands.Context):
@@ -1077,57 +1141,76 @@ async def dj_command(ctx: commands.Context):
     await send_reply(ctx, f"◈  **{ctx.author.display_name}** took the deck", delete_after=8)
 
 
-@bot.hybrid_command(name="room", description="Generate a 4-character Metrolist sync code")
-async def room(ctx: commands.Context):
+@bot.hybrid_command(name="room", aliases=["remote"], description="Open a unified room code for Metrolist & Komi Remote")
+async def room_cmd(ctx: commands.Context):
     if not check_access(ctx.author.id, ctx.guild.id if ctx.guild else None):
         return
     if not ctx.author.voice:
         return await send_reply(ctx, "step into a voice channel first.", ephemeral=True)
 
-    current_dj = dj_locks.get(ctx.guild.id)
-    if current_dj and current_dj["user_id"] != ctx.author.id and not is_owner(ctx.author.id):
-        return await send_reply(ctx, f"◈  **{current_dj['name']}** holds the deck.", ephemeral=True)
+    gid = ctx.guild.id
+    existing = guild_room_code.get(gid)
+    if existing and existing in active_rooms:
+        code = existing
+    else:
+        code = "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
+        guild_room_code[gid] = code
+        active_rooms[code] = {
+            "guild_id": gid,
+            "vc_id": ctx.author.voice.channel.id,
+            "tc_id": ctx.channel.id,
+            "host_token": None,
+            "host_name": None,
+            "vip_active": False,
+            "created": time.monotonic(),
+        }
 
-    code = "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
-    pending_codes[code] = {
-        "guild_id": ctx.guild.id,
-        "vc_id": ctx.author.voice.channel.id,
-        "tc_id": ctx.channel.id,
-        "created": time.monotonic(),
-    }
-    await ctx.send(view=AccentPanel("◈  METROLIST SYNC", f"Room code **`{code}`**\nRun `K!connect {code}` to bind."))
+    await ctx.send(
+        view=AccentPanel(
+            "◈  SESSION ROOM",
+            f"Room code  **`{code}`**\nUse `K!connect {code}` for Metrolist or enter **`{code}`** in Komi Remote.",
+            footer="first in holds the deck  ·  vips override automatically",
+        )
+    )
 
 
-@bot.hybrid_command(name="connect", description="Bind Metrolist live sync using your room code")
+@bot.hybrid_command(name="connect", description="Bind Metrolist live sync using the room code")
 async def connect(ctx: commands.Context, code: str):
     if not check_access(ctx.author.id, ctx.guild.id if ctx.guild else None):
         return
 
-    current_dj = dj_locks.get(ctx.guild.id)
-    if current_dj and current_dj["user_id"] != ctx.author.id and not is_owner(ctx.author.id):
-        return await send_reply(ctx, f"◈  **{current_dj['name']}** holds the deck.", ephemeral=True)
-
     code = code.strip().upper()
-    room_data = pending_codes.get(code)
-    if not room_data or room_data["guild_id"] != ctx.guild.id or (time.monotonic() - room_data["created"] > 300):
-        pending_codes.pop(code, None)
-        return await send_reply(ctx, "code invalid or expired.", ephemeral=True)
+    room_data = active_rooms.get(code)
+    if not room_data or room_data["guild_id"] != ctx.guild.id:
+        return await send_reply(ctx, "room code invalid or closed.", ephemeral=True)
 
-    pending_codes.pop(code, None)
-    set_dj(ctx.guild.id, ctx.author.id, ctx.author.display_name, "Metrolist")
-    sync_sessions[ctx.guild.id] = {
+    gid = ctx.guild.id
+    if is_owner(ctx.author.id):
+        trigger_vip_takeover(gid, ctx.author.display_name)
+        set_dj(gid, ctx.author.id, ctx.author.display_name, "Metrolist")
+        mode = "takeover"
+    else:
+        current_dj = dj_locks.get(gid)
+        if room_data["vip_active"] or room_data["host_token"] or (current_dj and current_dj["user_id"] != ctx.author.id):
+            mode = "queue"
+        else:
+            set_dj(gid, ctx.author.id, ctx.author.display_name, "Metrolist")
+            room_data["host_name"] = ctx.author.display_name
+            mode = "takeover"
+
+    sync_sessions[gid] = {
         "user_id": ctx.author.id,
         "vc_id": room_data["vc_id"],
         "tc_id": room_data["tc_id"],
         "last_track": None,
         "last_ts": 0.0,
-        "mode": "takeover",
+        "mode": mode,
     }
     await ctx.send(
         view=AccentPanel(
             "◈  METROLIST LINKED",
-            f"Bound to **{ctx.author.display_name}** (`takeover` mode).",
-            footer="K!syncmode queue to append instead of interrupting",
+            f"Bound to **{ctx.author.display_name}** (`{mode}` mode).",
+            footer="K!syncmode queue to append  ·  K!disconnect to unlink",
         )
     )
 
@@ -1140,6 +1223,10 @@ async def syncmode(ctx: commands.Context, mode: str):
     mode = mode.strip().lower()
     if mode not in ("takeover", "queue"):
         return await send_reply(ctx, "pick `takeover` or `queue`.", ephemeral=True)
+    if mode == "takeover" and not is_owner(ctx.author.id):
+        code = guild_room_code.get(ctx.guild.id)
+        if code and active_rooms.get(code, {}).get("vip_active"):
+            return await send_reply(ctx, "vip holds the deck — staying in `queue` mode.", ephemeral=True)
     session["mode"] = mode
     await send_reply(ctx, f"◈  sync mode **{mode}**", delete_after=6)
 
@@ -1168,28 +1255,89 @@ async def help_cmd(ctx: commands.Context):
         "**Studio FX & Modes**\n"
         "`K!fx` (`slowed` `nightcore` `bass` `8d` `vaporwave` `karaoke` `off`)\n"
         "`K!autoplay` (radio) · `K!247` (stay in vc)\n\n"
-        "**Deck & Sync**\n"
-        "`K!dj` · `K!room` · `K!connect` · `K!syncmode` · `K!disconnect` · `K!nodes`"
+        "**Room, Deck & Sync**\n"
+        "`K!room` · `K!connect` · `K!syncmode` · `K!disconnect` · `K!dj` · `K!nodes`"
     )
     await ctx.send(view=AccentPanel("◈  KOMI  ·  COMMANDS", body, footer="prefix K! or /slash"))
 
 
-# --- HTTP HEALTH + TAURI REMOTE API ---
+# --- HTTP HEALTH + UNIFIED TAURI REMOTE API ---
 
-def check_remote_auth(request: web.Request) -> bool:
-    if not REMOTE_SECRET:
-        return False
-    return request.headers.get("Authorization") == f"Bearer {REMOTE_SECRET}"
+def resolve_session(request: web.Request) -> tuple[str | None, dict | None]:
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return None, None
+    tok = auth[7:].strip()
+    if tok in remote_sessions:
+        return tok, remote_sessions[tok]
+    if tok in VIP_KEYS:
+        gid = _pick_active_guild()
+        if gid:
+            return tok, {"guild_id": gid, "name": VIP_KEYS[tok], "role": "vip", "code": None, "is_vip": True}
+    return None, None
+
+
+def _pick_active_guild(preferred: int = 0) -> int:
+    if preferred and bot.get_guild(preferred):
+        return preferred
+    for g in bot.guilds:
+        if g.voice_client:
+            return g.id
+    if ALLOWED_GUILDS:
+        return next(iter(ALLOWED_GUILDS))
+    return bot.guilds[0].id if bot.guilds else 0
 
 
 async def handle_health(_: web.Request):
     return web.Response(text="Komi is alive")
 
 
+async def handle_remote_join(request: web.Request):
+    data = await request.json()
+    key = str(data.get("key", "")).strip()
+    code = str(data.get("code", "")).strip().upper()
+    name = str(data.get("name", "Guest")).strip()[:24] or "Guest"
+
+    # 1. VIP Login (Auto-connect + VIP Takeover)
+    if key and key in VIP_KEYS:
+        vip_name = VIP_KEYS[key]
+        gid = _pick_active_guild(int(data.get("guild_id", 0) or 0))
+        if not gid:
+            return web.json_response({"error": "No active server found"}, status=404)
+        tok = secrets.token_urlsafe(24)
+        remote_sessions[tok] = {"guild_id": gid, "name": vip_name, "role": "vip", "code": None, "is_vip": True}
+        trigger_vip_takeover(gid, vip_name)
+        return web.json_response({"token": tok, "role": "vip", "name": vip_name, "guild_id": gid})
+
+    # 2. Room Code Login (1st user = Temp Host, others = Guest)
+    if code and code in active_rooms:
+        room = active_rooms[code]
+        gid = room["guild_id"]
+        tok = secrets.token_urlsafe(24)
+        dj = dj_locks.get(gid)
+        if not room["vip_active"] and room["host_token"] is None and dj is None:
+            role = "host"
+            room["host_token"] = tok
+            room["host_name"] = name
+            set_dj(gid, 0, name, "Komi Remote")
+        else:
+            role = "guest"
+        remote_sessions[tok] = {"guild_id": gid, "name": name, "role": role, "code": code, "is_vip": False}
+        return web.json_response({"token": tok, "role": role, "name": name, "guild_id": gid})
+
+    return web.json_response({"error": "Invalid room code or VIP key"}, status=401)
+
+
 async def handle_remote_status(request: web.Request):
-    if not check_remote_auth(request):
+    tok, sess = resolve_session(request)
+    if not sess:
         return web.json_response({"error": "Unauthorized"}, status=401)
-    gid = int(request.query.get("guild_id", 0))
+
+    gid = sess["guild_id"]
+    if sess["is_vip"]:
+        gid = _pick_active_guild(gid)
+        sess["guild_id"] = gid
+
     guild = bot.get_guild(gid)
     player: wavelink.Player | None = guild.voice_client if guild else None
 
@@ -1209,21 +1357,34 @@ async def handle_remote_status(request: web.Request):
             "requested_by": getattr(t.extras, "requester", None) or "komi",
         }
     if player:
-        q_data = [
-            {
+        for idx, t in enumerate(player.queue):
+            req_tok = getattr(t.extras, "requester_token", None)
+            q_data.append({
+                "index": idx,
                 "title": t.title,
                 "artist": t.author,
                 "duration_ms": t.length,
                 "requested_by": getattr(t.extras, "requester", None) or "komi",
-            }
-            for t in player.queue
-        ]
+                "is_mine": bool(req_tok and req_tok == tok),
+            })
+
+    code = guild_room_code.get(gid)
+    host_name = None
+    if code and code in active_rooms:
+        host_name = active_rooms[code].get("host_name")
+    elif gid in dj_locks:
+        host_name = dj_locks[gid]["name"]
 
     return web.json_response({
         "guild_id": gid,
+        "guild_name": guild.name if guild else "",
+        "role": sess["role"],
+        "user_name": sess["name"],
+        "room_code": code,
+        "host_name": host_name,
+        "connected": player is not None,
         "now_playing": np_data,
         "queue": q_data,
-        "dj": dj_locks.get(gid),
         "loop": loop_label(player.queue.mode) if player else "off",
         "fx": guild_fx.get(gid, "off"),
         "autoplay": gid in guild_autoplay,
@@ -1232,15 +1393,49 @@ async def handle_remote_status(request: web.Request):
 
 
 async def handle_remote_control(request: web.Request):
-    if not check_remote_auth(request):
+    tok, sess = resolve_session(request)
+    if not sess:
         return web.json_response({"error": "Unauthorized"}, status=401)
+
     data = await request.json()
-    gid = int(data.get("guild_id", 0))
-    action = data.get("action", "")
+    action = str(data.get("action", "")).strip().lower()
+    gid = sess["guild_id"]
+    role = sess["role"]
+
     guild = bot.get_guild(gid)
     player: wavelink.Player | None = guild.voice_client if guild else None
     if not player:
-        return web.json_response({"error": "Not connected to voice"}, status=400)
+        return web.json_response({"error": "Komi is not in a voice channel"}, status=400)
+
+    # Guest-allowed actions: play (with 5-track cap) & remove_own (Self-Undo)
+    if action == "play" and data.get("query"):
+        if role == "guest":
+            mine = sum(1 for t in player.queue if getattr(t.extras, "requester_token", None) == tok)
+            if mine >= GUEST_QUEUE_CAP:
+                return web.json_response({"error": f"Guest queue limit ({GUEST_QUEUE_CAP}) reached"}, status=403)
+        results = await search_tracks(str(data["query"]))
+        if not results:
+            return web.json_response({"error": "Track not found"}, status=404)
+        track = results.tracks[0] if isinstance(results, wavelink.Playlist) else results[0]
+        track.extras = {"requester": sess["name"], "requester_token": tok}
+        if not player.playing and not player.paused:
+            await player.play(track)
+        else:
+            await player.queue.put_wait(track)
+        return web.json_response({"ok": True, "action": "play", "title": track.title})
+
+    if action == "remove_own" and "index" in data:
+        idx = int(data["index"])
+        if 0 <= idx < len(player.queue):
+            t = player.queue[idx]
+            if role in ("vip", "host") or getattr(t.extras, "requester_token", None) == tok:
+                del player.queue[idx]
+                return web.json_response({"ok": True, "action": "remove_own"})
+        return web.json_response({"error": "Cannot remove that track"}, status=403)
+
+    # Host & VIP only actions
+    if role not in ("vip", "host"):
+        return web.json_response({"error": "Host or VIP required"}, status=403)
 
     if action == "pause" and not player.paused:
         await player.pause(True)
@@ -1250,6 +1445,8 @@ async def handle_remote_control(request: web.Request):
         await player.skip(force=True)
     elif action == "shuffle" and len(player.queue) >= 2:
         player.queue.shuffle()
+    elif action == "clear":
+        player.queue.clear()
     elif action == "volume" and "value" in data:
         await player.set_volume(max(0, min(150, int(data["value"]))))
     elif action == "seek" and "ms" in data and player.current:
@@ -1259,23 +1456,42 @@ async def handle_remote_control(request: web.Request):
     elif action == "loop":
         order = [wavelink.QueueMode.normal, wavelink.QueueMode.loop, wavelink.QueueMode.loop_all]
         player.queue.mode = order[(order.index(player.queue.mode) + 1) % len(order)]
-    elif action == "play" and data.get("query"):
-        results = await search_tracks(str(data["query"]))
-        if not results:
-            return web.json_response({"error": "Track not found"}, status=404)
-        track = results.tracks[0] if isinstance(results, wavelink.Playlist) else results[0]
-        track.extras = {"requester": "komi remote"}
-        if not player.playing and not player.paused:
-            await player.play(track)
-        else:
-            await player.queue.put_wait(track)
+    elif action == "autoplay":
+        enabled = gid not in guild_autoplay
+        guild_autoplay.add(gid) if enabled else guild_autoplay.discard(gid)
+        player.autoplay = wavelink.AutoPlayMode.enabled if enabled else wavelink.AutoPlayMode.partial
+    elif action == "247":
+        enabled = gid not in guild_247
+        guild_247.add(gid) if enabled else guild_247.discard(gid)
+        player.inactive_timeout = None if enabled else 180
     elif action == "stop":
         clear_dj(gid)
+        close_guild_room(gid)
         guild_fx.pop(gid, None)
         player.queue.clear()
         await player.disconnect()
         await archive_old_panel(guild)
+
     return web.json_response({"ok": True, "action": action})
+
+
+async def handle_remote_lyrics(request: web.Request):
+    _, sess = resolve_session(request)
+    if not sess:
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    guild = bot.get_guild(sess["guild_id"])
+    player: wavelink.Player | None = guild.voice_client if guild else None
+    if not player or not player.current:
+        return web.json_response({"error": "Nothing playing"}, status=404)
+    clean_title = re.sub(r"\(.*?\)|\[.*?\]", "", player.current.title).strip()
+    match = await fetch_lyrics_lrclib(f"{clean_title} {player.current.author}".strip())
+    if not match:
+        return web.json_response({"error": "No lyrics found"}, status=404)
+    return web.json_response({
+        "title": match.get("trackName", player.current.title),
+        "artist": match.get("artistName", player.current.author),
+        "lyrics": match["plainLyrics"].strip(),
+    })
 
 
 @web.middleware
@@ -1293,8 +1509,10 @@ async def cors_middleware(request: web.Request, handler):
 async def start_web_server():
     app = web.Application(middlewares=[cors_middleware])
     app.router.add_get("/", handle_health)
+    app.router.add_post("/api/join", handle_remote_join)
     app.router.add_get("/api/status", handle_remote_status)
     app.router.add_post("/api/control", handle_remote_control)
+    app.router.add_get("/api/lyrics", handle_remote_lyrics)
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.environ.get("PORT", 8080))
@@ -1303,4 +1521,3 @@ async def start_web_server():
 
 
 bot.run(TOKEN)
-
