@@ -5,6 +5,7 @@ import html
 import random
 import string
 import asyncio
+from urllib.parse import quote_plus
 from collections import defaultdict, deque
 import aiohttp
 from aiohttp import web
@@ -15,15 +16,12 @@ import yt_dlp
 # --- ENVIRONMENT CONFIG ---
 TOKEN = os.environ["DISCORD_TOKEN"]
 
-# Set ALLOWED_USERS="*" (or leave blank) to allow all server members; otherwise comma-separated IDs
 raw_users = os.environ.get("ALLOWED_USERS", "*").strip()
 ALLOWED_USERS = None if raw_users in ("", "*") else {int(u.strip()) for u in raw_users.split(",") if u.strip()}
 
-# Set GUILD_IDS="*" to allow any server; otherwise comma-separated Server IDs
 raw_guilds = os.environ.get("GUILD_IDS", "*").strip()
 ALLOWED_GUILDS = None if raw_guilds in ("", "*") else {int(g.strip()) for g in raw_guilds.split(",") if g.strip()}
 
-# Optional: Master admin IDs who can always override any DJ lock (defaults to first ID in ALLOWED_USERS if set)
 raw_owners = os.environ.get("OWNER_IDS", "").strip()
 if raw_owners:
     OWNER_IDS = {int(o.strip()) for o in raw_owners.split(",") if o.strip()}
@@ -32,8 +30,8 @@ elif ALLOWED_USERS:
 else:
     OWNER_IDS = set()
 
-# Optional secret token for future Rust/Tauri Remote App API
 REMOTE_SECRET = os.environ.get("REMOTE_SECRET", "").strip()
+COOKIE_PATH = "/etc/secrets/cookies.txt"
 
 THEME_COLOR = 0x7C3AED
 MAX_QUEUE_SIZE = 50
@@ -46,28 +44,39 @@ intents.message_content = True
 
 bot = commands.Bot(command_prefix=commands.when_mentioned_or("K!", "k!"), intents=intents)
 
-YDL_OPTS = {
-    "format": "bestaudio/best",
-    "noplaylist": True,
-    "quiet": True,
-    "no_warnings": True,
-    "default_search": "scsearch1", "no_check_certificate": True, "cookiefile": "/etc/secrets/cookies.txt" if os.path.exists("/etc/secrets/cookies.txt") else None,
-    "source_address": "0.0.0.0", "extractor_args": {"youtube": {"player_client": ["tv_embedded", "ios", "mweb"]}},
-}
 
+def build_ydl_opts() -> dict:
+    opts = {
+        # Prefer direct progressive HTTP audio over HLS .m3u8 (which causes silent FFmpeg streams)
+        "format": "http_mp3_128/bestaudio[protocol^=http][protocol!=m3u8_native]/bestaudio/best",
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "no_check_certificate": True,
+        "default_search": "scsearch3",
+        "source_address": "0.0.0.0",
+        "socket_timeout": 10,
+    }
+    if os.path.exists(COOKIE_PATH):
+        opts["cookiefile"] = COOKIE_PATH
+    return opts
+
+
+# Clean PCM stereo 48kHz output for Discord Opus without HLS reconnect bugs
 FFMPEG_OPTS = {
-    "before_options": "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
-    "options": "-vn -bufsize 64k",
+    "before_options": "-nostdin -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+    "options": "-vn -ar 48000 -ac 2",
 }
 
 # --- PER-GUILD STATE ---
 queues: dict[int, deque] = defaultdict(deque)
+prefetched: dict[int, dict] = {}
 now_playing: dict[int, dict] = {}
 idle_tasks: dict[int, asyncio.Task] = {}
 sync_sessions: dict[int, dict] = {}
 pending_codes: dict[str, dict] = {}
-dj_locks: dict[int, dict] = {}          # guild_id -> {"user_id": int, "name": str, "source": str}
-active_player_msg: dict[int, int] = {}  # guild_id -> latest Now Playing message_id
+dj_locks: dict[int, dict] = {}
+active_player_msg: dict[int, int] = {}
 guild_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
@@ -86,12 +95,11 @@ def check_access(user_id: int, guild_id: int | None) -> bool:
 
 
 def can_control_playback(user_id: int, guild_id: int) -> tuple[bool, str]:
-    """Enforces 3-Tier Priority: Owner > Active DJ > Open Floor."""
     if is_owner(user_id):
         return True, ""
     dj = dj_locks.get(guild_id)
     if dj and dj["user_id"] != user_id:
-        return False, f"🔒 Session locked by Active DJ **{dj['name']}** (`{dj['source']}`). You can still queue songs with `K!play`."
+        return False, f"🔒 Session locked by **{dj['name']}** (`{dj['source']}`). You can still queue tracks with `K!play`."
     return True, ""
 
 
@@ -104,57 +112,159 @@ def clear_dj(guild_id: int):
     sync_sessions.pop(guild_id, None)
 
 
-# --- LINK & AUDIO EXTRACTION ---
+def format_duration(seconds: int | float | None) -> str:
+    if not seconds or seconds <= 0:
+        return "LIVE"
+    total = int(seconds)
+    mins, secs = divmod(total, 60)
+    hrs, mins = divmod(mins, 60)
+    return f"{hrs}:{mins:02d}:{secs:02d}" if hrs else f"{mins}:{secs:02d}"
+
+
+def build_now_playing_embed(guild_id: int, track: dict) -> discord.Embed:
+    dj = dj_locks.get(guild_id)
+    q_len = len(queues[guild_id])
+    title_link = f"[{track['title']}]({track['url']})" if track.get("url") else track["title"]
+
+    meta_parts = [f"`{track['duration']}`"]
+    if track.get("artist"):
+        meta_parts.append(track["artist"])
+    meta_parts.append(f"via **{track['requested_by']}**")
+
+    desc = f"### {title_link}\n{' • '.join(meta_parts)}"
+    if dj:
+        desc += f"\n\n🎛️ **DJ Lock:** `{dj['name']}`"
+
+    embed = discord.Embed(
+        description=desc,
+        color=THEME_COLOR,
+    )
+    embed.set_author(name="KOMI  •  NOW PLAYING")
+    if track.get("thumbnail"):
+        embed.set_thumbnail(url=track["thumbnail"])
+    embed.set_footer(text=f"Queue: {q_len} upcoming" if q_len else "Queue empty • Auto-idle in 3m")
+    return embed
+
+
+# --- UNIVERSAL LINK RESOLVER & AUDIO EXTRACTOR ---
 
 async def resolve_link(query: str) -> str:
-    if ("youtube.com/" in query or "youtu.be/" in query) and not os.path.exists("/etc/secrets/cookies.txt"):
+    q = query.strip()
+    has_cookies = os.path.exists(COOKIE_PATH)
+
+    if ("youtube.com/" in q or "youtu.be/" in q) and not has_cookies:
+        norm_url = q.replace("music.youtube.com", "www.youtube.com")
         try:
-            oembed = f"https://www.youtube.com/oembed?url={query}&format=json"
-            async with aiohttp.ClientSession() as session:
+            oembed = f"https://www.youtube.com/oembed?url={quote_plus(norm_url)}&format=json"
+            async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0"}) as session:
                 async with session.get(oembed, timeout=aiohttp.ClientTimeout(total=4)) as resp:
                     if resp.status == 200:
                         data = await resp.json()
-                        title = data.get("title", "")
-                        author = data.get("author_name", "").replace(" - Topic", "")
+                        title = data.get("title", "").strip()
+                        author = data.get("author_name", "").replace(" - Topic", "").strip()
                         if title:
                             return f"{title} {author}".strip()
         except Exception:
             pass
-        return query
-    if not ("open.spotify.com" in query or "music.apple.com" in query):
-        return query
-    try:
-        async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0"}) as session:
-            async with session.get(query, timeout=aiohttp.ClientTimeout(total=6)) as resp:
-                if resp.status == 200:
-                    page = await resp.text()
-                    match = re.search(r"<title>(.*?)</title>", page, re.IGNORECASE | re.DOTALL)
-                    if match:
-                        raw = html.unescape(match.group(1))
-                        cleaned = re.sub(
-                            r"\s*(\||-|—)\s*(Spotify|Apple Music|song and lyrics by).*$",
-                            "",
-                            raw,
-                            flags=re.IGNORECASE,
-                        )
-                        return cleaned.replace(" - song by ", " ").replace(" by ", " ").strip()
-    except Exception:
-        pass
-    return query
+
+        try:
+            async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0"}) as session:
+                async with session.get(norm_url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                    if resp.status == 200:
+                        page = await resp.text()
+                        match = re.search(r"<title>(.*?)</title>", page, re.IGNORECASE | re.DOTALL)
+                        if match:
+                            raw = html.unescape(match.group(1))
+                            cleaned = re.sub(r"\s*-\s*YouTube\s*$", "", raw, flags=re.IGNORECASE).strip()
+                            if cleaned and cleaned.lower() != "youtube":
+                                return cleaned
+        except Exception:
+            pass
+        return q
+
+    if "open.spotify.com" in q or "music.apple.com" in q:
+        try:
+            async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0"}) as session:
+                async with session.get(q, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                    if resp.status == 200:
+                        page = await resp.text()
+                        match = re.search(r"<title>(.*?)</title>", page, re.IGNORECASE | re.DOTALL)
+                        if match:
+                            raw = html.unescape(match.group(1))
+                            cleaned = re.sub(
+                                r"\s*(\||-|—)\s*(Spotify|Apple Music|song and lyrics by).*$",
+                                "",
+                                raw,
+                                flags=re.IGNORECASE,
+                            )
+                            cleaned = cleaned.replace(" - song by ", " ").replace(" by ", " ").strip()
+                            if cleaned:
+                                return cleaned
+        except Exception:
+            pass
+
+    return q
 
 
-def extract_audio(query: str):
-    with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
+def _pick_progressive_url(info: dict) -> str:
+    """Finds a direct progressive HTTP audio stream URL, avoiding silent HLS .m3u8 playlists."""
+    formats = info.get("formats") or []
+    progressive = [
+        f for f in formats
+        if f.get("url")
+        and f.get("acodec") != "none"
+        and f.get("protocol", "").startswith("http")
+        and "m3u8" not in f.get("protocol", "")
+        and ".m3u8" not in f.get("url", "")
+    ]
+    if progressive:
+        progressive.sort(key=lambda f: f.get("abr") or f.get("tbr") or 0, reverse=True)
+        return progressive[0]["url"]
+    return info["url"]
+
+
+def extract_audio(query: str) -> dict:
+    with yt_dlp.YoutubeDL(build_ydl_opts()) as ydl:
         info = ydl.extract_info(query, download=False)
         if "entries" in info:
-            entries = [e for e in info["entries"] if e]
+            entries = [e for e in info["entries"] if e and e.get("url")]
             if not entries:
                 raise ValueError("No playable results found")
-            info = entries[0]
-        return info["url"], info.get("title", "Unknown Track"), info.get("webpage_url", "")
+            full_tracks = [e for e in entries if (e.get("duration") or 0) > 45]
+            info = full_tracks[0] if full_tracks else entries[0]
+
+        stream_url = _pick_progressive_url(info)
+        return {
+            "stream_url": stream_url,
+            "title": info.get("title", "Unknown Track"),
+            "artist": info.get("uploader") or info.get("artist") or "",
+            "duration": format_duration(info.get("duration")),
+            "thumbnail": info.get("thumbnail") or "",
+            "url": info.get("webpage_url", ""),
+        }
 
 
-# --- INTERACTIVE PLAYER VIEW (STALE-PROOF + DJ-LOCKED) ---
+async def resolve_and_extract(query: str) -> dict:
+    resolved = await resolve_link(query)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, extract_audio, resolved)
+
+
+async def prefetch_next(guild_id: int):
+    if not queues[guild_id]:
+        prefetched.pop(guild_id, None)
+        return
+    next_query, _ = queues[guild_id][0]
+    if prefetched.get(guild_id, {}).get("query") == next_query:
+        return
+    try:
+        result = await resolve_and_extract(next_query)
+        prefetched[guild_id] = {"query": next_query, "result": result}
+    except Exception:
+        prefetched.pop(guild_id, None)
+
+
+# --- INTERACTIVE PLAYER VIEW ---
 
 class PlayerControls(discord.ui.View):
     def __init__(self, guild_id: int):
@@ -166,10 +276,9 @@ class PlayerControls(discord.ui.View):
             await interaction.response.send_message("You don't have access to Komi.", ephemeral=True)
             return False
 
-        # Reject clicks on old/expired Now Playing embeds
         latest_id = active_player_msg.get(self.guild_id)
         if latest_id and interaction.message and interaction.message.id != latest_id:
-            await interaction.response.send_message("These player controls have expired. Use the latest card.", ephemeral=True)
+            await interaction.response.send_message("Controls expired — use the latest player card.", ephemeral=True)
             return False
 
         allowed, reason = can_control_playback(interaction.user.id, self.guild_id)
@@ -182,13 +291,13 @@ class PlayerControls(discord.ui.View):
     async def pause_resume(self, interaction: discord.Interaction, button: discord.ui.Button):
         vc = interaction.guild.voice_client
         if not vc:
-            return await interaction.response.send_message("Not in a voice channel.", ephemeral=True)
+            return await interaction.response.send_message("Not connected to voice.", ephemeral=True)
         if vc.is_playing():
             vc.pause()
-            await interaction.response.send_message("⏸️ Paused.", ephemeral=True)
+            await interaction.response.send_message("⏸️ Paused", ephemeral=True)
         elif vc.is_paused():
             vc.resume()
-            await interaction.response.send_message("▶️ Resumed.", ephemeral=True)
+            await interaction.response.send_message("▶️ Resumed", ephemeral=True)
         else:
             await interaction.response.send_message("Nothing playing.", ephemeral=True)
 
@@ -197,7 +306,7 @@ class PlayerControls(discord.ui.View):
         vc = interaction.guild.voice_client
         if vc and (vc.is_playing() or vc.is_paused()):
             vc.stop()
-            await interaction.response.send_message("⏭️ Skipped.", ephemeral=True)
+            await interaction.response.send_message("⏭️ Skipped", ephemeral=True)
         else:
             await interaction.response.send_message("Nothing to skip.", ephemeral=True)
 
@@ -205,12 +314,13 @@ class PlayerControls(discord.ui.View):
     async def stop(self, interaction: discord.Interaction, button: discord.ui.Button):
         gid = interaction.guild.id
         queues[gid].clear()
+        prefetched.pop(gid, None)
         now_playing.pop(gid, None)
         clear_dj(gid)
         vc = interaction.guild.voice_client
         if vc:
             await vc.disconnect()
-        await interaction.response.send_message("⏹️ Stopped, unlocked DJ, and disconnected.", ephemeral=True)
+        await interaction.response.send_message("⏹️ Session ended", ephemeral=True)
 
 
 # --- PLAYBACK ENGINE ---
@@ -226,16 +336,18 @@ async def schedule_idle_disconnect(guild: discord.Guild, delay: int = 180):
         if vc and not vc.is_playing() and not queues[guild.id]:
             clear_dj(guild.id)
             now_playing.pop(guild.id, None)
+            prefetched.pop(guild.id, None)
             await vc.disconnect()
 
     idle_tasks[guild.id] = asyncio.create_task(_disconnect())
 
 
-async def play_next(guild: discord.Guild, text_channel=None):
+async def play_next(guild: discord.Guild, text_channel=None, status_msg: discord.Message | None = None):
     async with guild_locks[guild.id]:
         vc = guild.voice_client
         if not vc:
             queues[guild.id].clear()
+            prefetched.pop(guild.id, None)
             now_playing.pop(guild.id, None)
             return
 
@@ -249,18 +361,27 @@ async def play_next(guild: discord.Guild, text_channel=None):
             old_task.cancel()
 
         query, source_label = queues[guild.id].popleft()
-        loop = asyncio.get_running_loop()
 
         try:
-            resolved = await resolve_link(query)
-            stream_url, title, url = await loop.run_in_executor(None, extract_audio, resolved)
+            cached = prefetched.pop(guild.id, None)
+            if cached and cached.get("query") == query:
+                meta = cached["result"]
+            else:
+                meta = await resolve_and_extract(query)
         except Exception as e:
-            if text_channel:
-                await text_channel.send(f"⚠️ Skipped `{query}` (`{e}`).")
+            err_embed = discord.Embed(
+                description=f"⚠️ Could not load `{query}` — skipping.\n`{e}`",
+                color=0xEF4444,
+            )
+            if status_msg:
+                await status_msg.edit(embed=err_embed)
+            elif text_channel:
+                await text_channel.send(embed=err_embed)
             asyncio.create_task(play_next(guild, text_channel))
             return
 
-        now_playing[guild.id] = {"title": title, "url": url, "requested_by": source_label}
+        track_data = {**meta, "requested_by": source_label}
+        now_playing[guild.id] = track_data
 
         def after_playback(err):
             fut = asyncio.run_coroutine_threadsafe(play_next(guild, text_channel), bot.loop)
@@ -269,25 +390,28 @@ async def play_next(guild: discord.Guild, text_channel=None):
             except Exception:
                 pass
 
-        source = discord.FFmpegPCMAudio(stream_url, **FFMPEG_OPTS)
-        vc.play(source, after=after_playback)
+        # Use PCMVolumeTransformer at 1.0x gain for clean, audible Discord Opus output
+        raw_audio = discord.FFmpegPCMAudio(meta["stream_url"], **FFMPEG_OPTS)
+        audio_source = discord.PCMVolumeTransformer(raw_audio, volume=1.0)
+        vc.play(audio_source, after=after_playback)
 
-        if text_channel:
-            dj = dj_locks.get(guild.id)
-            dj_tag = f" • DJ: {dj['name']}" if dj else ""
-            embed = discord.Embed(
-                title="Now Playing",
-                description=f"**[{title}]({url})**" if url else f"**{title}**",
-                color=THEME_COLOR,
-            )
-            embed.set_footer(text=f"Komi • {source_label}{dj_tag} • Queue: {len(queues[guild.id])}")
-            msg = await text_channel.send(embed=embed, view=PlayerControls(guild.id))
+        if queues[guild.id]:
+            asyncio.create_task(prefetch_next(guild.id))
+
+        embed = build_now_playing_embed(guild.id, track_data)
+        view = PlayerControls(guild.id)
+
+        if status_msg:
+            await status_msg.edit(embed=embed, view=view)
+            active_player_msg[guild.id] = status_msg.id
+        elif text_channel:
+            msg = await text_channel.send(embed=embed, view=view)
             active_player_msg[guild.id] = msg.id
 
 
 async def connect_member_voice(member: discord.Member, guild: discord.Guild) -> tuple[discord.VoiceClient | None, str]:
     if not member.voice or not member.voice.channel:
-        return None, "Join a voice channel first!"
+        return None, "Join a voice channel first."
 
     vc = guild.voice_client
     target = member.voice.channel
@@ -297,10 +421,9 @@ async def connect_member_voice(member: discord.Member, guild: discord.Guild) -> 
         return vc, ""
 
     if vc.channel != target:
-        # Prevent cross-channel yanking while Komi is actively playing in another VC
         human_listeners = [m for m in vc.channel.members if not m.bot]
         if (vc.is_playing() or vc.is_paused()) and human_listeners and not is_owner(member.id):
-            return None, f"Komi is currently active in **{vc.channel.name}**. Join that VC or wait until the session ends."
+            return None, f"Komi is currently active in **{vc.channel.name}**."
         await vc.move_to(target)
 
     return vc, ""
@@ -327,7 +450,6 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
         return
     gid = member.guild.id
     dj = dj_locks.get(gid)
-    # Auto-release DJ & Metrolist sync if the Active DJ leaves the voice channel
     if dj and dj["user_id"] == member.id and before.channel and after.channel != before.channel:
         clear_dj(gid)
 
@@ -372,8 +494,9 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
                     queues[after.guild.id].append((full_query, label))
                 if not vc.is_playing() and not vc.is_paused():
                     await play_next(after.guild, tc_channel)
+                elif len(queues[after.guild.id]) == 1:
+                    asyncio.create_task(prefetch_next(after.guild.id))
             else:
-                # Default takeover mode: plays synced track immediately
                 queues[after.guild.id].appendleft((full_query, label))
                 if vc.is_playing() or vc.is_paused():
                     vc.stop()
@@ -383,7 +506,7 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
 
 # --- HYBRID COMMANDS (K!command & /command) ---
 
-@bot.hybrid_command(name="play", aliases=["p"], description="Play or queue a song name or YouTube/Spotify/Apple link")
+@bot.hybrid_command(name="play", aliases=["p"], description="Play or queue a song name or YouTube/Spotify/Apple/Metrolist link")
 async def play(ctx: commands.Context, *, query: str):
     if not check_access(ctx.author.id, ctx.guild.id if ctx.guild else None):
         return await ctx.send("Komi is private to authorized servers.", ephemeral=True)
@@ -398,10 +521,23 @@ async def play(ctx: commands.Context, *, query: str):
 
     queues[ctx.guild.id].append((query, ctx.author.display_name))
     if not vc.is_playing() and not vc.is_paused():
-        await ctx.send(f"🔎 Fetching `{query}`...")
-        await play_next(ctx.guild, ctx.channel)
+        loading_embed = discord.Embed(
+            description=f"Searching **`{query}`**...",
+            color=THEME_COLOR,
+        )
+        loading_embed.set_author(name="KOMI  •  LOADING")
+        status_msg = await ctx.send(embed=loading_embed)
+        await play_next(ctx.guild, ctx.channel, status_msg=status_msg)
     else:
-        await ctx.send(f"➕ Queued (#{len(queues[ctx.guild.id])}): `{query}`")
+        pos = len(queues[ctx.guild.id])
+        queued_embed = discord.Embed(
+            description=f"**`{query}`** added to queue at **`#{pos}`**",
+            color=THEME_COLOR,
+        )
+        queued_embed.set_author(name="KOMI  •  QUEUED")
+        await ctx.send(embed=queued_embed)
+        if pos == 1:
+            asyncio.create_task(prefetch_next(ctx.guild.id))
 
 
 @bot.hybrid_command(name="skip", aliases=["s"], description="Skip the current track")
@@ -415,7 +551,7 @@ async def skip(ctx: commands.Context):
     vc = ctx.guild.voice_client
     if vc and (vc.is_playing() or vc.is_paused()):
         vc.stop()
-        await ctx.send("⏭️ Skipped.")
+        await ctx.send("⏭️ Skipped")
     else:
         await ctx.send("Nothing is playing right now.")
 
@@ -431,7 +567,7 @@ async def pause(ctx: commands.Context):
     vc = ctx.guild.voice_client
     if vc and vc.is_playing():
         vc.pause()
-        await ctx.send("⏸️ Paused.")
+        await ctx.send("⏸️ Paused")
     else:
         await ctx.send("Nothing is playing.")
 
@@ -447,7 +583,7 @@ async def resume(ctx: commands.Context):
     vc = ctx.guild.voice_client
     if vc and vc.is_paused():
         vc.resume()
-        await ctx.send("▶️ Resumed.")
+        await ctx.send("▶️ Resumed")
     else:
         await ctx.send("Playback isn't paused.")
 
@@ -465,14 +601,17 @@ async def show_queue(ctx: commands.Context):
 
     lines = []
     if dj:
-        lines.append(f"🎛️ **Active DJ:** {dj['name']} *({dj['source']})*")
+        lines.append(f"🎛️ **DJ Lock:** `{dj['name']}` *({dj['source']})*")
     if current:
-        lines.append(f"▶️ **Now:** {current['title']} *(by {current['requested_by']})*")
+        lines.append(f"▶️ **Now:** **{current['title']}** `{current['duration']}`")
     for i, (item, req) in enumerate(q[:10], start=1):
-        lines.append(f"`{i}.` {item} *(by {req})*")
+        lines.append(f"`{i:02d}` {item} — *{req}*")
     if len(q) > 10:
-        lines.append(f"*...and {len(q) - 10} more*")
-    await ctx.send("\n".join(lines))
+        lines.append(f"*+{len(q) - 10} more tracks*")
+
+    embed = discord.Embed(description="\n".join(lines), color=THEME_COLOR)
+    embed.set_author(name="KOMI  •  QUEUE")
+    await ctx.send(embed=embed)
 
 
 @bot.hybrid_command(name="stop", aliases=["dc", "leave"], description="Stop music, clear queue, and disconnect")
@@ -485,12 +624,13 @@ async def stop(ctx: commands.Context):
 
     gid = ctx.guild.id
     queues[gid].clear()
+    prefetched.pop(gid, None)
     now_playing.pop(gid, None)
     clear_dj(gid)
     vc = ctx.guild.voice_client
     if vc:
         await vc.disconnect()
-    await ctx.send("⏹️ Stopped, cleared queue, and released DJ lock.")
+    await ctx.send("⏹️ Disconnected")
 
 
 @bot.hybrid_command(name="dj", description="Claim or release manual DJ lock for this voice session")
@@ -498,18 +638,18 @@ async def dj_command(ctx: commands.Context):
     if not check_access(ctx.author.id, ctx.guild.id if ctx.guild else None):
         return
     if not ctx.author.voice:
-        return await ctx.send("Join a voice channel first!", ephemeral=True)
+        return await ctx.send("Join a voice channel first.", ephemeral=True)
 
     gid = ctx.guild.id
     current_dj = dj_locks.get(gid)
     if current_dj:
         if current_dj["user_id"] == ctx.author.id or is_owner(ctx.author.id):
             clear_dj(gid)
-            return await ctx.send("🔓 DJ lock released. Open floor for everyone.")
+            return await ctx.send("🔓 DJ lock released.")
         return await ctx.send(f"🔒 Locked by **{current_dj['name']}** ({current_dj['source']}).", ephemeral=True)
 
     set_dj(gid, ctx.author.id, ctx.author.display_name, "Manual DJ")
-    await ctx.send(f"🎛️ **{ctx.author.display_name}** is now the Active DJ! Other members can still queue songs via `K!play`.")
+    await ctx.send(f"🎛️ **{ctx.author.display_name}** is now Active DJ.")
 
 
 @bot.hybrid_command(name="room", description="Generate a 4-character room code for Metrolist live sync")
@@ -517,7 +657,7 @@ async def room(ctx: commands.Context):
     if not check_access(ctx.author.id, ctx.guild.id if ctx.guild else None):
         return
     if not ctx.author.voice:
-        return await ctx.send("Join a voice channel first!")
+        return await ctx.send("Join a voice channel first.")
 
     current_dj = dj_locks.get(ctx.guild.id)
     if current_dj and current_dj["user_id"] != ctx.author.id and not is_owner(ctx.author.id):
@@ -531,10 +671,10 @@ async def room(ctx: commands.Context):
         "created": time.monotonic(),
     }
     embed = discord.Embed(
-        title="📡 Komi × Metrolist Sync Room",
-        description=f"Room Code: **`{code}`**\nType `K!connect {code}` to bind Metrolist and claim DJ lock.",
+        description=f"Room Code: **`{code}`**\nRun `K!connect {code}` to link Metrolist and claim DJ lock.",
         color=THEME_COLOR,
     )
+    embed.set_author(name="KOMI  ×  METROLIST SYNC")
     await ctx.send(embed=embed)
 
 
@@ -551,7 +691,7 @@ async def connect(ctx: commands.Context, code: str):
     room_data = pending_codes.get(code)
     if not room_data or room_data["guild_id"] != ctx.guild.id or (time.monotonic() - room_data["created"] > 300):
         pending_codes.pop(code, None)
-        return await ctx.send("Invalid or expired room code (codes expire after 5 minutes).")
+        return await ctx.send("Invalid or expired room code.")
 
     pending_codes.pop(code, None)
     set_dj(ctx.guild.id, ctx.author.id, ctx.author.display_name, "Metrolist Sync")
@@ -561,13 +701,14 @@ async def connect(ctx: commands.Context, code: str):
         "tc_id": room_data["tc_id"],
         "last_track": None,
         "last_ts": 0.0,
-        "mode": "takeover",  # "takeover" = play immediately | "queue" = append to queue
+        "mode": "takeover",
     }
-    await ctx.send(
-        f"✅ **Metrolist Live-Sync & DJ Lock active for {ctx.author.display_name}!**\n"
-        f"• Song changes in Metrolist play immediately (`K!syncmode queue` to append instead).\n"
-        f"• Others can still queue tracks with `K!play`, while Skip/Stop stay locked to you."
+    embed = discord.Embed(
+        description=f"Live-sync bound to **{ctx.author.display_name}** (`takeover` mode).\nUse `K!syncmode queue` to append instead of interrupting.",
+        color=THEME_COLOR,
     )
+    embed.set_author(name="KOMI  ×  METROLIST CONNECTED")
+    await ctx.send(embed=embed)
 
 
 @bot.hybrid_command(name="syncmode", description="Switch Metrolist sync between 'takeover' (instant) and 'queue' (append)")
@@ -579,7 +720,7 @@ async def syncmode(ctx: commands.Context, mode: str):
     if mode not in ("takeover", "queue"):
         return await ctx.send("Choose `takeover` or `queue`.", ephemeral=True)
     session["mode"] = mode
-    await ctx.send(f"🔄 Metrolist sync mode set to **`{mode}`**.")
+    await ctx.send(f"🔄 Sync mode set to **`{mode}`**")
 
 
 @bot.hybrid_command(name="disconnect", description="Turn off Metrolist live sync and release DJ lock")
@@ -588,9 +729,9 @@ async def disconnect_sync(ctx: commands.Context):
         return
     session = sync_sessions.get(ctx.guild.id)
     if session and session["user_id"] != ctx.author.id and not is_owner(ctx.author.id):
-        return await ctx.send("Only the active sync host (or owner) can disconnect sync.", ephemeral=True)
+        return await ctx.send("Only the active sync host can disconnect sync.", ephemeral=True)
     clear_dj(ctx.guild.id)
-    await ctx.send("🔌 Metrolist live-sync disabled & DJ lock released.")
+    await ctx.send("🔌 Metrolist sync disconnected")
 
 
 # --- HTTP HEALTH + FUTURE TAURI REMOTE API ---
@@ -636,6 +777,7 @@ async def handle_remote_control(request: web.Request):
         vc.stop()
     elif action == "stop":
         queues[gid].clear()
+        prefetched.pop(gid, None)
         now_playing.pop(gid, None)
         clear_dj(gid)
         await vc.disconnect()
@@ -660,5 +802,3 @@ async def main():
 
 
 asyncio.run(main())
-
-
