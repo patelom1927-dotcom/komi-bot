@@ -194,7 +194,7 @@ def can_control_playback(user_id: int, guild_id: int) -> tuple[bool, str]:
         return True, ""
     dj = dj_locks.get(guild_id)
     if dj and dj["user_id"] != user_id:
-        return False, f"Ã¢â€”Ë†  **{dj['name']}** holds the deck Ã¢â‚¬â€ queue with `K!play`."
+        return False, f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   **{dj['name']}** holds the deck ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â queue with `K!play`."
     return True, ""
 
 
@@ -262,10 +262,10 @@ def parse_timestamp(raw: str) -> int | None:
 
 def make_progress_bar(position: int, length: int, width: int = 14) -> str:
     if not length or length <= 0:
-        return "Ã¢â€ÂÃ¢â€ÂÃ¢â€ÂÃ¢â€ÂÃ¢â€ÂÃ¢â€ÂÃ¢â€ÂÃ¢â€ÂÃ¢â€ÂÃ¢â€ÂÃ¢â€ÂÃ¢â€ÂÃ¢â€ÂÃ¢â€Â  `live`"
+        return "ÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚ÂÃƒÂ¢Ã¢â‚¬ÂÃ‚Â  `live`"
     ratio = max(0.0, min(1.0, position / length))
     idx = min(width - 1, int(ratio * width))
-    bar = "Ã¢â€Â" * idx + "Ã¢â€”Â" + "Ã¢â€â‚¬" * (width - idx - 1)
+    bar = "ÃƒÂ¢Ã¢â‚¬ÂÃ‚Â" * idx + "ÃƒÂ¢Ã¢â‚¬â€Ã‚Â" + "ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬" * (width - idx - 1)
     return f"`{format_ms(position)}`  {bar}  `{format_ms(length)}`"
 
 
@@ -300,7 +300,7 @@ class ArchivedTrackView(discord.ui.LayoutView):
     def __init__(self, title: str, artist: str, uri: str | None):
         super().__init__(timeout=None)
         ref = f"[{title}]({uri})" if uri else title
-        self.add_item(discord.ui.TextDisplay(f"-# Ã¢â€”Ë†  played  Ã‚Â·  {ref} Ã¢â‚¬â€ {artist}"))
+        self.add_item(discord.ui.TextDisplay(f"-# ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   played  Ãƒâ€šÃ‚Â·  {ref} ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â {artist}"))
 
 
 class PlayerPanel(discord.ui.LayoutView):
@@ -321,9 +321,9 @@ class PlayerPanel(discord.ui.LayoutView):
         requester = getattr(track.extras, "requester", None) or "komi"
         dj = dj_locks.get(guild_id)
 
-        state_tag = "Ã¢â€”â€¡  PAUSED" if player.paused else "Ã¢â€”Ë†  NOW PLAYING"
+        state_tag = "ÃƒÂ¢Ã¢â‚¬â€Ã¢â‚¬Â¡  PAUSED" if player.paused else "ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   NOW PLAYING"
         headline = f"### [{title}]({track.uri})" if track.uri else f"### {title}"
-        subline = f"{artist}  Ã‚Â·  `{dur}`"
+        subline = f"{artist}  Ãƒâ€šÃ‚Â·  `{dur}`"
         if show_progress:
             subline += f"\n\n{make_progress_bar(player.position, track.length)}"
 
@@ -343,28 +343,28 @@ class PlayerPanel(discord.ui.LayoutView):
             row = discord.ui.ActionRow()
 
             btn_play = discord.ui.Button(
-                label="Ã¢â€“Â¶" if player.paused else "Ã¢ÂÂ¸",
+                label="ÃƒÂ¢Ã¢â‚¬â€œÃ‚Â¶" if player.paused else "ÃƒÂ¢Ã‚ÂÃ‚Â¸",
                 style=discord.ButtonStyle.secondary,
             )
             btn_play.callback = self._on_pause_resume
 
-            btn_skip = discord.ui.Button(label="Ã¢ÂÂ­", style=discord.ButtonStyle.secondary)
+            btn_skip = discord.ui.Button(label="ÃƒÂ¢Ã‚ÂÃ‚Â­", style=discord.ButtonStyle.secondary)
             btn_skip.callback = self._on_skip
 
             if player.queue.mode == wavelink.QueueMode.loop:
-                loop_txt, loop_style = "Ã¢â€ Â» 1", discord.ButtonStyle.primary
+                loop_txt, loop_style = "ÃƒÂ¢Ã¢â‚¬Â Ã‚Â» 1", discord.ButtonStyle.primary
             elif player.queue.mode == wavelink.QueueMode.loop_all:
-                loop_txt, loop_style = "Ã¢â€ Â» Ã¢Ë†Å¾", discord.ButtonStyle.primary
+                loop_txt, loop_style = "ÃƒÂ¢Ã¢â‚¬Â Ã‚Â» ÃƒÂ¢Ã‹â€ Ã…Â¾", discord.ButtonStyle.primary
             else:
-                loop_txt, loop_style = "Ã¢â€ Â»", discord.ButtonStyle.secondary
+                loop_txt, loop_style = "ÃƒÂ¢Ã¢â‚¬Â Ã‚Â»", discord.ButtonStyle.secondary
 
             btn_loop = discord.ui.Button(label=loop_txt, style=loop_style)
             btn_loop.callback = self._on_loop
 
-            btn_shuffle = discord.ui.Button(label="Ã¢â€¡â€ž", style=discord.ButtonStyle.secondary)
+            btn_shuffle = discord.ui.Button(label="ÃƒÂ¢Ã¢â‚¬Â¡Ã¢â‚¬Å¾", style=discord.ButtonStyle.secondary)
             btn_shuffle.callback = self._on_shuffle
 
-            btn_stop = discord.ui.Button(label="Ã¢â€“Â ", style=discord.ButtonStyle.secondary)
+            btn_stop = discord.ui.Button(label="ÃƒÂ¢Ã¢â‚¬â€œÃ‚Â ", style=discord.ButtonStyle.secondary)
             btn_stop.callback = self._on_stop
 
             for b in (btn_play, btn_skip, btn_loop, btn_shuffle, btn_stop):
@@ -384,7 +384,7 @@ class PlayerPanel(discord.ui.LayoutView):
         if len(player.queue) > 0:
             meta.append(f"{len(player.queue)} queued")
 
-        container.add_item(discord.ui.TextDisplay(f"-# {'  Ã‚Â·  '.join(meta)}"))
+        container.add_item(discord.ui.TextDisplay(f"-# {'  Ãƒâ€šÃ‚Â·  '.join(meta)}"))
         self.add_item(container)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -427,7 +427,7 @@ class PlayerPanel(discord.ui.LayoutView):
             return await interaction.response.send_message(view=SubtleReply("need at least 2 tracks queued."), ephemeral=True)
         player.queue.shuffle()
         await interaction.response.send_message(
-            view=SubtleReply(f"Ã¢â€¡â€ž  shuffled **{len(player.queue)}** tracks"),
+            view=SubtleReply(f"ÃƒÂ¢Ã¢â‚¬Â¡Ã¢â‚¬Å¾  shuffled **{len(player.queue)}** tracks"),
             ephemeral=True,
         )
 
@@ -539,7 +539,7 @@ async def fallback_resolve_text(query: str) -> str:
                         if m:
                             raw = html.unescape(m.group(1))
                             cleaned = re.sub(
-                                r"\s*(\||-|Ã¢â‚¬â€)\s*(Spotify|Apple Music|song and lyrics by).*$",
+                                r"\s*(\||-|ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â)\s*(Spotify|Apple Music|song and lyrics by).*$",
                                 "",
                                 raw,
                                 flags=re.IGNORECASE,
@@ -626,7 +626,7 @@ async def connect_member_voice(member: discord.Member, guild: discord.Guild) -> 
             player.inactive_timeout = None if guild.id in guild_247 else 180
             return player, ""
         except Exception as e:
-            return None, f"voice handshake failed Ã‚Â· `{e}`"
+            return None, f"voice handshake failed Ãƒâ€šÃ‚Â· `{e}`"
 
     if player.channel != target:
         human_listeners = [m for m in player.channel.members if not m.bot]
@@ -661,7 +661,7 @@ async def on_command_error(ctx: commands.Context, error: Exception):
         return
     print(f"[Command Error] {error}")
     try:
-        await send_reply(ctx, f"something slipped Ã‚Â· `{error}`", delete_after=8)
+        await send_reply(ctx, f"something slipped Ãƒâ€šÃ‚Â· `{error}`", delete_after=8)
     except Exception:
         pass
 
@@ -785,7 +785,7 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
             if not results:
                 return
             track = results.tracks[0] if isinstance(results, wavelink.Playlist) else results[0]
-            track.extras = {"requester": f"{after.display_name} Ã‚Â· metrolist"}
+            track.extras = {"requester": f"{after.display_name} Ãƒâ€šÃ‚Â· metrolist"}
 
             if session.get("mode") == "queue" and (player.playing or player.paused):
                 if not is_owner(after.id):
@@ -833,7 +833,7 @@ async def play(ctx: commands.Context, *, query: str):
             added += 1
         if not player.playing and not player.paused and not player.queue.is_empty:
             await player.play(player.queue.get())
-        return await send_reply(ctx, f"Ã¢â€”Ë†  queued **{added}** tracks from **{results.name}**", delete_after=10)
+        return await send_reply(ctx, f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   queued **{added}** tracks from **{results.name}**", delete_after=10)
 
     track = results[0]
     track.extras = {"requester": ctx.author.display_name}
@@ -841,13 +841,13 @@ async def play(ctx: commands.Context, *, query: str):
     if not player.playing and not player.paused:
         await player.play(track)
         if ctx.interaction:
-            await send_reply(ctx, f"Ã¢â€”Ë†  spinning **{track.title}**", ephemeral=True)
+            await send_reply(ctx, f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   spinning **{track.title}**", ephemeral=True)
     else:
         if len(player.queue) >= MAX_QUEUE_SIZE:
             return await send_reply(ctx, f"queue capped at {MAX_QUEUE_SIZE}.", ephemeral=True)
         await player.queue.put_wait(track)
         pos = len(player.queue)
-        await send_reply(ctx, f"Ã¢â€”Ë†  queued **#{pos}**  Ã‚Â·  **{track.title}** Ã¢â‚¬â€ {track.author}", delete_after=10)
+        await send_reply(ctx, f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   queued **#{pos}**  Ãƒâ€šÃ‚Â·  **{track.title}** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â {track.author}", delete_after=10)
 
 
 @bot.hybrid_command(name="np", aliases=["nowplaying"], description="Show the current track with a live progress bar")
@@ -871,7 +871,7 @@ async def skip(ctx: commands.Context):
     player: wavelink.Player | None = ctx.guild.voice_client
     if player and player.current:
         await player.skip(force=True)
-        await send_reply(ctx, "Ã¢ÂÂ­  moved on", delete_after=5)
+        await send_reply(ctx, "ÃƒÂ¢Ã‚ÂÃ‚Â­  moved on", delete_after=5)
     else:
         await send_reply(ctx, "silence in the room.", delete_after=5)
 
@@ -887,7 +887,7 @@ async def pause(ctx: commands.Context):
     player: wavelink.Player | None = ctx.guild.voice_client
     if player and player.playing and not player.paused:
         await player.pause(True)
-        await send_reply(ctx, "Ã¢â€”â€¡  paused", delete_after=5)
+        await send_reply(ctx, "ÃƒÂ¢Ã¢â‚¬â€Ã¢â‚¬Â¡  paused", delete_after=5)
     else:
         await send_reply(ctx, "silence in the room.", delete_after=5)
 
@@ -903,7 +903,7 @@ async def resume(ctx: commands.Context):
     player: wavelink.Player | None = ctx.guild.voice_client
     if player and player.paused:
         await player.pause(False)
-        await send_reply(ctx, "Ã¢â€”Ë†  resumed", delete_after=5)
+        await send_reply(ctx, "ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   resumed", delete_after=5)
     else:
         await send_reply(ctx, "already rolling.", delete_after=5)
 
@@ -919,7 +919,7 @@ async def replay(ctx: commands.Context):
     player: wavelink.Player | None = ctx.guild.voice_client
     if player and player.current:
         await player.seek(0)
-        await send_reply(ctx, "Ã¢â€ Â»  back to `0:00`", delete_after=5)
+        await send_reply(ctx, "ÃƒÂ¢Ã¢â‚¬Â Ã‚Â»  back to `0:00`", delete_after=5)
     else:
         await send_reply(ctx, "silence in the room.", delete_after=5)
 
@@ -940,7 +940,7 @@ async def seek(ctx: commands.Context, timestamp: str):
     if ms is None or ms > player.current.length:
         return await send_reply(ctx, "use `1:30` or seconds.", delete_after=6)
     await player.seek(ms)
-    await send_reply(ctx, f"Ã¢â€”Ë†  jumped to `{format_ms(ms)}`", delete_after=5)
+    await send_reply(ctx, f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   jumped to `{format_ms(ms)}`", delete_after=5)
 
 
 @bot.hybrid_command(name="volume", aliases=["vol", "v"], description="Set playback volume (0 to 150)")
@@ -957,7 +957,7 @@ async def volume(ctx: commands.Context, level: int):
 
     clamped = max(0, min(150, level))
     await player.set_volume(clamped)
-    await send_reply(ctx, f"Ã¢â€”Ë†  volume **{clamped}%**", delete_after=5)
+    await send_reply(ctx, f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   volume **{clamped}%**", delete_after=5)
 
 
 @bot.hybrid_command(name="loop", aliases=["l"], description="Set loop mode: off, track, or queue (or omit to cycle)")
@@ -990,7 +990,7 @@ async def loop_cmd(ctx: commands.Context, mode: str | None = None):
 
     player.queue.mode = nxt
     lbl = loop_label(nxt)
-    await send_reply(ctx, f"Ã¢â€ Â»  loop **{lbl}**" if lbl == "off" else f"Ã¢â€ Â»  looping **{lbl}**", delete_after=6)
+    await send_reply(ctx, f"ÃƒÂ¢Ã¢â‚¬Â Ã‚Â»  loop **{lbl}**" if lbl == "off" else f"ÃƒÂ¢Ã¢â‚¬Â Ã‚Â»  looping **{lbl}**", delete_after=6)
 
 
 # --- STUDIO AUDIO FX, RADIO & 24/7 ---
@@ -1010,7 +1010,7 @@ async def fx_cmd(ctx: commands.Context, preset: str):
     applied = await apply_fx_preset(player, preset)
     if applied is None:
         return await send_reply(ctx, "presets: `slowed` `nightcore` `bass` `8d` `vaporwave` `karaoke` `off`", delete_after=8)
-    msg = "Ã¢Å“Â¦  filters **cleared**" if applied == "off" else f"Ã¢Å“Â¦  filter **{applied}** active"
+    msg = "ÃƒÂ¢Ã…â€œÃ‚Â¦  filters **cleared**" if applied == "off" else f"ÃƒÂ¢Ã…â€œÃ‚Â¦  filter **{applied}** active"
     await send_reply(ctx, msg, delete_after=6)
 
 
@@ -1030,7 +1030,7 @@ async def autoplay_cmd(ctx: commands.Context):
     if player:
         player.autoplay = wavelink.AutoPlayMode.enabled if enabled else wavelink.AutoPlayMode.partial
 
-    await send_reply(ctx, "Ã¢Å“Â¦  **radio** engaged" if enabled else "Ã¢Å“Â¦  **radio** off", delete_after=6)
+    await send_reply(ctx, "ÃƒÂ¢Ã…â€œÃ‚Â¦  **radio** engaged" if enabled else "ÃƒÂ¢Ã…â€œÃ‚Â¦  **radio** off", delete_after=6)
 
 
 @bot.hybrid_command(name="247", description="Toggle 24/7 mode (stay in voice channel indefinitely)")
@@ -1049,7 +1049,7 @@ async def stay_247(ctx: commands.Context):
     if player:
         player.inactive_timeout = None if enabled else 180
 
-    await send_reply(ctx, "Ã¢Ë†Å¾  **24/7** locked in" if enabled else "Ã¢Ë†Å¾  **24/7** released", delete_after=6)
+    await send_reply(ctx, "ÃƒÂ¢Ã‹â€ Ã…Â¾  **24/7** locked in" if enabled else "ÃƒÂ¢Ã‹â€ Ã…Â¾  **24/7** released", delete_after=6)
 
 
 # --- QUEUE MANAGEMENT & LYRICS ---
@@ -1064,17 +1064,17 @@ async def show_queue(ctx: commands.Context):
 
     lines = []
     if player.current:
-        lines.append(f"**{player.current.title}**  Ã‚Â·  `{format_ms(player.current.length)}`")
+        lines.append(f"**{player.current.title}**  Ãƒâ€šÃ‚Â·  `{format_ms(player.current.length)}`")
     upcoming = list(player.queue)
     if upcoming:
         lines.append("")
     for i, t in enumerate(upcoming[:12], start=1):
-        lines.append(f"`{i:02d}`  {t.title}  Ã‚Â·  *{t.author}*")
+        lines.append(f"`{i:02d}`  {t.title}  Ãƒâ€šÃ‚Â·  *{t.author}*")
     if len(upcoming) > 12:
         lines.append(f"-# +{len(upcoming) - 12} more")
 
-    footer = f"{len(upcoming)} upcoming  Ã‚Â·  loop {loop_label(player.queue.mode)}"
-    await ctx.send(view=AccentPanel("Ã¢â€”Ë†  UP NEXT", "\n".join(lines), footer=footer))
+    footer = f"{len(upcoming)} upcoming  Ãƒâ€šÃ‚Â·  loop {loop_label(player.queue.mode)}"
+    await ctx.send(view=AccentPanel("ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   UP NEXT", "\n".join(lines), footer=footer))
 
 
 @bot.hybrid_command(name="shuffle", description="Shuffle the upcoming queue")
@@ -1089,7 +1089,7 @@ async def shuffle_cmd(ctx: commands.Context):
     if not player or len(player.queue) < 2:
         return await send_reply(ctx, "need at least 2 tracks queued.", delete_after=6)
     player.queue.shuffle()
-    await send_reply(ctx, f"Ã¢â€¡â€ž  shuffled **{len(player.queue)}** tracks", delete_after=5)
+    await send_reply(ctx, f"ÃƒÂ¢Ã¢â‚¬Â¡Ã¢â‚¬Å¾  shuffled **{len(player.queue)}** tracks", delete_after=5)
 
 
 @bot.hybrid_command(name="remove", aliases=["rm"], description="Remove a track from the queue by position number")
@@ -1106,7 +1106,7 @@ async def remove_cmd(ctx: commands.Context, position: int):
 
     track = player.queue[position - 1]
     del player.queue[position - 1]
-    await send_reply(ctx, f"Ã¢â€”Ë†  dropped **{track.title}**", delete_after=6)
+    await send_reply(ctx, f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   dropped **{track.title}**", delete_after=6)
 
 
 @bot.hybrid_command(name="clear", description="Clear all upcoming tracks without stopping the current song")
@@ -1121,7 +1121,7 @@ async def clear_cmd(ctx: commands.Context):
     if not player or player.queue.is_empty:
         return await send_reply(ctx, "already empty.", delete_after=5)
     player.queue.clear()
-    await send_reply(ctx, "Ã¢â€”Ë†  queue wiped", delete_after=5)
+    await send_reply(ctx, "ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   queue wiped", delete_after=5)
 
 
 @bot.hybrid_command(name="lyrics", aliases=["ly"], description="Fetch lyrics for the current track or a song name")
@@ -1146,7 +1146,7 @@ async def lyrics_cmd(ctx: commands.Context, *, query: str | None = None):
     if len(text) > 3600:
         text = text[:3600] + "\n..."
 
-    header = f"Ã¢â€”Ë†  LYRICS  Ã‚Â·  {match.get('trackName', query).upper()} Ã¢â‚¬â€ {match.get('artistName', '').upper()}"
+    header = f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   LYRICS  Ãƒâ€šÃ‚Â·  {match.get('trackName', query).upper()} ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â {match.get('artistName', '').upper()}"
     await ctx.send(view=AccentPanel(header, text))
 
 
@@ -1166,7 +1166,7 @@ async def stop(ctx: commands.Context):
         player.queue.clear()
         await player.disconnect()
     await archive_old_panel(ctx.guild)
-    await send_reply(ctx, "Ã¢â€“Â   session closed", delete_after=5)
+    await send_reply(ctx, "ÃƒÂ¢Ã¢â‚¬â€œÃ‚Â   session closed", delete_after=5)
 
 
 # --- UNIFIED ROOM, DJ, METROLIST SYNC, NODES & HELP ---
@@ -1178,10 +1178,10 @@ async def nodes_status(ctx: commands.Context):
     lines = []
     for ident, node in wavelink.Pool.nodes.items():
         if node.status == wavelink.NodeStatus.CONNECTED:
-            lines.append(f"Ã¢â€”Ë†  **{ident}**  Ã‚Â·  `online ({len(node.players)} active)`")
+            lines.append(f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   **{ident}**  Ãƒâ€šÃ‚Â·  `online ({len(node.players)} active)`")
         else:
-            lines.append(f"Ã¢â€”â€¡  {ident}  Ã‚Â·  `offline`")
-    await ctx.send(view=AccentPanel("Ã¢â€”Ë†  AUDIO NODES", "\n".join(lines) or "no nodes configured."))
+            lines.append(f"ÃƒÂ¢Ã¢â‚¬â€Ã¢â‚¬Â¡  {ident}  Ãƒâ€šÃ‚Â·  `offline`")
+    await ctx.send(view=AccentPanel("ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   AUDIO NODES", "\n".join(lines) or "no nodes configured."))
 
 
 @bot.hybrid_command(name="dj", description="Toggle DJ lock for this voice session")
@@ -1196,11 +1196,11 @@ async def dj_command(ctx: commands.Context):
     if current_dj:
         if current_dj["user_id"] == ctx.author.id or is_owner(ctx.author.id):
             clear_dj(gid)
-            return await send_reply(ctx, "Ã¢â€”â€¡  deck unlocked", delete_after=6)
-        return await send_reply(ctx, f"Ã¢â€”Ë†  **{current_dj['name']}** holds the deck.", ephemeral=True)
+            return await send_reply(ctx, "ÃƒÂ¢Ã¢â‚¬â€Ã¢â‚¬Â¡  deck unlocked", delete_after=6)
+        return await send_reply(ctx, f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   **{current_dj['name']}** holds the deck.", ephemeral=True)
 
     set_dj(gid, ctx.author.id, ctx.author.display_name, "Manual DJ")
-    await send_reply(ctx, f"Ã¢â€”Ë†  **{ctx.author.display_name}** took the deck", delete_after=8)
+    await send_reply(ctx, f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   **{ctx.author.display_name}** took the deck", delete_after=8)
 
 
 @bot.hybrid_command(name="room", aliases=["remote"], description="Open a unified room code for Metrolist & Komi Remote")
@@ -1229,9 +1229,9 @@ async def room_cmd(ctx: commands.Context):
 
     await ctx.send(
         view=AccentPanel(
-            "Ã¢â€”Ë†  SESSION ROOM",
+            "ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   SESSION ROOM",
             f"Room code  **`{code}`**\nUse `K!connect {code}` for Metrolist or enter **`{code}`** in Komi Remote.",
-            footer="first in holds the deck  Ã‚Â·  vips override automatically",
+            footer="first in holds the deck  Ãƒâ€šÃ‚Â·  vips override automatically",
         )
     )
 
@@ -1270,9 +1270,9 @@ async def connect(ctx: commands.Context, code: str):
     }
     await ctx.send(
         view=AccentPanel(
-            "Ã¢â€”Ë†  METROLIST LINKED",
+            "ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   METROLIST LINKED",
             f"Bound to **{ctx.author.display_name}** (`{mode}` mode).",
-            footer="K!syncmode queue to append  Ã‚Â·  K!disconnect to unlink",
+            footer="K!syncmode queue to append  Ãƒâ€šÃ‚Â·  K!disconnect to unlink",
         )
     )
 
@@ -1288,9 +1288,9 @@ async def syncmode(ctx: commands.Context, mode: str):
     if mode == "takeover" and not is_owner(ctx.author.id):
         code = guild_room_code.get(ctx.guild.id)
         if code and active_rooms.get(code, {}).get("vip_active"):
-            return await send_reply(ctx, "vip holds the deck Ã¢â‚¬â€ staying in `queue` mode.", ephemeral=True)
+            return await send_reply(ctx, "vip holds the deck ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â staying in `queue` mode.", ephemeral=True)
     session["mode"] = mode
-    await send_reply(ctx, f"Ã¢â€”Ë†  sync mode **{mode}**", delete_after=6)
+    await send_reply(ctx, f"ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   sync mode **{mode}**", delete_after=6)
 
 
 @bot.hybrid_command(name="disconnect", description="Disable Metrolist live sync")
@@ -1301,7 +1301,7 @@ async def disconnect_sync(ctx: commands.Context):
     if session and session["user_id"] != ctx.author.id and not is_owner(ctx.author.id):
         return await send_reply(ctx, "only the sync host can unlink.", ephemeral=True)
     clear_dj(ctx.guild.id)
-    await send_reply(ctx, "Ã¢â€”â€¡  metrolist unlinked", delete_after=6)
+    await send_reply(ctx, "ÃƒÂ¢Ã¢â‚¬â€Ã¢â‚¬Â¡  metrolist unlinked", delete_after=6)
 
 
 @bot.hybrid_command(name="help", aliases=["h"], description="Show Komi's command list")
@@ -1309,13 +1309,13 @@ async def help_cmd(ctx: commands.Context):
     if not check_access(ctx.author.id, ctx.guild.id if ctx.guild else None):
         return
     body = (
-        "`play`     `K!play` Ã‚Â· `K!np` Ã‚Â· `K!seek` Ã‚Â· `K!replay` Ã‚Â· `K!vol` Ã‚Â· `K!loop`\n"
-        "`deck`     `K!pause` Ã‚Â· `K!resume` Ã‚Â· `K!skip` Ã‚Â· `K!stop`\n"
-        "`queue`    `K!q` (`K!list`) Ã‚Â· `K!shuffle` Ã‚Â· `K!rm` Ã‚Â· `K!clear` Ã‚Â· `K!lyrics`\n"
-        "`vibe`     `K!fx` Ã‚Â· `K!radio` Ã‚Â· `K!247`\n"
-        "`room`     `K!room` Ã‚Â· `K!connect` Ã‚Â· `K!syncmode` Ã‚Â· `K!disconnect` Ã‚Â· `K!dj` Ã‚Â· `K!nodes`"
+        "`play`     `K!play` Ãƒâ€šÃ‚Â· `K!np` Ãƒâ€šÃ‚Â· `K!seek` Ãƒâ€šÃ‚Â· `K!replay` Ãƒâ€šÃ‚Â· `K!vol` Ãƒâ€šÃ‚Â· `K!loop`\n"
+        "`deck`     `K!pause` Ãƒâ€šÃ‚Â· `K!resume` Ãƒâ€šÃ‚Â· `K!skip` Ãƒâ€šÃ‚Â· `K!stop`\n"
+        "`queue`    `K!q` (`K!list`) Ãƒâ€šÃ‚Â· `K!shuffle` Ãƒâ€šÃ‚Â· `K!rm` Ãƒâ€šÃ‚Â· `K!clear` Ãƒâ€šÃ‚Â· `K!lyrics`\n"
+        "`vibe`     `K!fx` Ãƒâ€šÃ‚Â· `K!radio` Ãƒâ€šÃ‚Â· `K!247`\n"
+        "`room`     `K!room` Ãƒâ€šÃ‚Â· `K!connect` Ãƒâ€šÃ‚Â· `K!syncmode` Ãƒâ€šÃ‚Â· `K!disconnect` Ãƒâ€šÃ‚Â· `K!dj` Ãƒâ€šÃ‚Â· `K!nodes`"
     )
-    await ctx.send(view=AccentPanel("Ã¢â€”Ë†  KOMI  Ã‚Â·  COMMANDS", body, footer="prefix K! or /slash"))
+    await ctx.send(view=AccentPanel("ÃƒÂ¢Ã¢â‚¬â€Ã‹â€   KOMI  Ãƒâ€šÃ‚Â·  COMMANDS", body, footer="prefix K! or /slash"))
 
 
 # --- HTTP HEALTH + UNIFIED TAURI REMOTE API ---
