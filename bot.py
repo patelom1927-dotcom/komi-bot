@@ -1591,7 +1591,7 @@ async def start_web_server():
 
 
 
-@bot.command(name="join", aliases=["connect", "j"])
+@bot.command(name="join")
 async def join(ctx):
     if not ctx.author.voice or not ctx.author.voice.channel:
         return await ctx.send("\u25c8  join a voice channel first")
