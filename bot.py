@@ -38,10 +38,8 @@ MAX_QUEUE_SIZE = 50
 PUBLIC_NODES = [
     ("cratehost", "https://lavalink-free.cratehost.in:443", "https://cratehost.in"),
     ("vinster", "https://freelavalinkvinster.in:443", "youshallnotpass"),
-    ("heavencloud", "http://free-lava.heavencloud.in:4000", "heavencloud.in"),
     ("serenetia", "https://lavalinkv4.serenetia.com:443", "https://seretia.link/discord"),
-    ("jirayu", "https://lavalink.jirayu.net:443", "youshallnotpass"),
-    ("trinium", "https://lavalink-v4.triniumhost.com:443", "free"),
+    ("heavencloud", "http://free-lava.heavencloud.in:4000", "heavencloud.in"),
 ]
 
 # --- PER-GUILD STATE ---
@@ -213,28 +211,47 @@ async def fallback_resolve_text(query: str) -> str:
     return q
 
 
+async def search_playable_mirror(query: str) -> list[wavelink.Playable] | None:
+    for source in (wavelink.TrackSource.YouTubeMusic, wavelink.TrackSource.SoundCloud):
+        try:
+            res = await wavelink.Playable.search(query, source=source)
+            if res:
+                return res
+        except Exception:
+            continue
+    return None
+
+
 async def search_tracks(query: str) -> list[wavelink.Playable] | wavelink.Playlist | None:
     q = query.strip()
     is_url = q.startswith(("http://", "https://"))
+    is_spotify_or_apple = ("open.spotify.com" in q) or ("music.apple.com" in q)
 
-    if is_url:
+    if is_url and not is_spotify_or_apple:
         try:
             res = await wavelink.Playable.search(q)
             if res:
                 return res
         except Exception:
             pass
-        # Fallback: convert URL to "Title Artist" and search YouTube Music / SoundCloud
+        q = await fallback_resolve_text(q)
+        return await search_playable_mirror(q)
+
+    if is_spotify_or_apple:
+        try:
+            res = await wavelink.Playable.search(q)
+            if isinstance(res, wavelink.Playlist):
+                return res
+            if res:
+                meta = res[0]
+                mirrored = await search_playable_mirror(f"{meta.title} {meta.author}".strip())
+                if mirrored:
+                    return mirrored
+        except Exception:
+            pass
         q = await fallback_resolve_text(q)
 
-    for source in (wavelink.TrackSource.YouTubeMusic, wavelink.TrackSource.SoundCloud):
-        try:
-            res = await wavelink.Playable.search(q, source=source)
-            if res:
-                return res
-        except Exception:
-            continue
-    return None
+    return await search_playable_mirror(q)
 
 
 # --- MINIMALIST PLAYER CONTROLS ---
@@ -318,9 +335,12 @@ async def on_ready():
     await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name="K!play"))
     if ALLOWED_GUILDS:
         for gid in ALLOWED_GUILDS:
-            guild_obj = discord.Object(id=gid)
-            bot.tree.copy_global_to(guild=guild_obj)
-            await bot.tree.sync(guild=guild_obj)
+            try:
+                guild_obj = discord.Object(id=gid)
+                bot.tree.copy_global_to(guild=guild_obj)
+                await bot.tree.sync(guild=guild_obj)
+            except discord.Forbidden:
+                print(f"[Sync] Skipped guild {gid} (Missing Access)")
     else:
         await bot.tree.sync()
     print(f"Komi online as {bot.user}")
@@ -355,7 +375,17 @@ async def on_wavelink_track_start(payload: wavelink.TrackStartEventPayload):
 async def on_wavelink_track_exception(payload: wavelink.TrackExceptionEventPayload):
     print(f"[Lavalink Track Error] {payload.track.title}: {payload.exception}")
     player = payload.player
-    if player and not player.queue.is_empty:
+    if not player:
+        return
+    if not getattr(payload.track.extras, "fallback_tried", False):
+        mirrored = await search_playable_mirror(f"{payload.track.title} {payload.track.author}".strip())
+        if mirrored:
+            t = mirrored[0]
+            req = getattr(payload.track.extras, "requester", None) or "Komi"
+            t.extras = {"requester": req, "fallback_tried": True}
+            await player.play(t)
+            return
+    if not player.queue.is_empty:
         await player.skip(force=True)
 
 
@@ -568,14 +598,14 @@ async def stop(ctx: commands.Context):
     await ctx.send("Disconnected.", delete_after=5)
 
 
-@bot.hybrid_command(name="nodes", description="Check Lavalink audio node status")
+@bot.hybrid_command(name="nodes", aliases=["node"], description="Check Lavalink audio node status")
 async def nodes_status(ctx: commands.Context):
     if not check_access(ctx.author.id, ctx.guild.id if ctx.guild else None):
         return
     lines = []
     for ident, node in wavelink.Pool.nodes.items():
         dot = "🟢" if node.status == wavelink.NodeStatus.CONNECTED else "🔴"
-        ping = f"`{round(node.heartbeat * 1000)}ms`" if node.status == wavelink.NodeStatus.CONNECTED else "`offline`"
+        ping = f"`online ({len(node.players)} active)`" if node.status == wavelink.NodeStatus.CONNECTED else "`offline`"
         lines.append(f"{dot} **{ident}**  ·  {ping}")
     embed = discord.Embed(description="\n".join(lines) or "No nodes configured.", color=THEME_COLOR)
     await ctx.send(embed=embed)
@@ -770,4 +800,5 @@ async def start_web_server():
 
 
 bot.run(TOKEN)
+
 
