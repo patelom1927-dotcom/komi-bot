@@ -1498,8 +1498,16 @@ async def handle_remote_control(request: web.Request):
         await player.pause(True)
     elif action == "resume" and player.paused:
         await player.pause(False)
-    elif action == "skip" and player.current:
-        await player.skip(force=True)
+    elif action in ("jump", "skip_to") and "index" in data:
+        idx = int(data["index"])
+        if 0 <= idx < len(player.queue):
+            chosen = player.queue[idx]
+            del player.queue[idx]
+            player.queue.put_at(0, chosen)
+            if player.current:
+                await player.skip(force=True)
+            else:
+                await player.play(chosen)
     elif action == "shuffle" and len(player.queue) >= 2:
         player.queue.shuffle()
     elif action == "clear":
