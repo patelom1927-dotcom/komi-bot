@@ -1256,6 +1256,19 @@ async def handle_remote_control(request: web.Request):
         await player.seek(int(data["ms"]))
     elif action == "fx" and "preset" in data:
         await apply_fx_preset(player, str(data["preset"]))
+    elif action == "loop":
+        order = [wavelink.QueueMode.normal, wavelink.QueueMode.loop, wavelink.QueueMode.loop_all]
+        player.queue.mode = order[(order.index(player.queue.mode) + 1) % len(order)]
+    elif action == "play" and data.get("query"):
+        results = await search_tracks(str(data["query"]))
+        if not results:
+            return web.json_response({"error": "Track not found"}, status=404)
+        track = results.tracks[0] if isinstance(results, wavelink.Playlist) else results[0]
+        track.extras = {"requester": "komi remote"}
+        if not player.playing and not player.paused:
+            await player.play(track)
+        else:
+            await player.queue.put_wait(track)
     elif action == "stop":
         clear_dj(gid)
         guild_fx.pop(gid, None)
@@ -1265,8 +1278,20 @@ async def handle_remote_control(request: web.Request):
     return web.json_response({"ok": True, "action": action})
 
 
+@web.middleware
+async def cors_middleware(request: web.Request, handler):
+    if request.method == "OPTIONS":
+        resp = web.Response(status=204)
+    else:
+        resp = await handler(request)
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+    return resp
+
+
 async def start_web_server():
-    app = web.Application()
+    app = web.Application(middlewares=[cors_middleware])
     app.router.add_get("/", handle_health)
     app.router.add_get("/api/status", handle_remote_status)
     app.router.add_post("/api/control", handle_remote_control)
@@ -1278,3 +1303,4 @@ async def start_web_server():
 
 
 bot.run(TOKEN)
+
