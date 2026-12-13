@@ -1501,16 +1501,18 @@ async def handle_remote_control(request: web.Request):
     elif action in ("jump", "skip_to") and "index" in data:
         idx = int(data["index"])
         q_items = list(player.queue)
-        if 0 <= idx < len(q_items):
+        if not (0 <= idx < len(q_items)):
+            return web.json_response({"error": "Queue index out of range"}, status=400)
         chosen = q_items[idx]
         player.queue.clear()
         for i, t in enumerate(q_items):
             if i != idx:
-        await player.queue.put_wait(t)
+                await player.queue.put_wait(t)
         if player.current:
-        await player.play(chosen, populate=False)
+            await player.play(chosen, populate=False)
         else:
             await player.play(chosen)
+        return web.json_response({"ok": True, "action": "skip_to", "index": idx, "title": chosen.title})
     elif action == "shuffle" and len(player.queue) >= 2:
         player.queue.shuffle()
     elif action == "clear":
