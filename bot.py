@@ -268,10 +268,11 @@ class PlayerPanel(discord.ui.LayoutView):
 
         container = discord.ui.Container(accent_color=THEME_COLOR)
 
+        thumb_url = track.artwork if (track.artwork and track.artwork.startswith(("http://", "https://"))) else os.environ.get("DEFAULT_ARTWORK_URL", "").strip()
         header_text = discord.ui.TextDisplay(f"-# {state_tag}\n{headline}\n{subline}")
-        if track.artwork and track.artwork.startswith(("http://", "https://")):
+        if thumb_url.startswith(("http://", "https://")):
             container.add_item(
-                discord.ui.Section(header_text, accessory=discord.ui.Thumbnail(track.artwork))
+                discord.ui.Section(header_text, accessory=discord.ui.Thumbnail(thumb_url))
             )
         else:
             container.add_item(header_text)
@@ -1247,16 +1248,11 @@ async def help_cmd(ctx: commands.Context):
     if not check_access(ctx.author.id, ctx.guild.id if ctx.guild else None):
         return
     body = (
-        "**Playback**\n"
-        "`K!play` · `K!pause` · `K!resume` · `K!skip` · `K!stop`\n"
-        "`K!np` · `K!seek` · `K!replay` · `K!volume` · `K!loop`\n\n"
-        "**Queue & Lyrics**\n"
-        "`K!queue` (`K!list`) · `K!shuffle` · `K!remove` · `K!clear` · `K!lyrics`\n\n"
-        "**Studio FX & Modes**\n"
-        "`K!fx` (`slowed` `nightcore` `bass` `8d` `vaporwave` `karaoke` `off`)\n"
-        "`K!autoplay` (radio) · `K!247` (stay in vc)\n\n"
-        "**Room, Deck & Sync**\n"
-        "`K!room` · `K!connect` · `K!syncmode` · `K!disconnect` · `K!dj` · `K!nodes`"
+        "`play`     `K!play` · `K!np` · `K!seek` · `K!replay` · `K!vol` · `K!loop`\n"
+        "`deck`     `K!pause` · `K!resume` · `K!skip` · `K!stop`\n"
+        "`queue`    `K!q` (`K!list`) · `K!shuffle` · `K!rm` · `K!clear` · `K!lyrics`\n"
+        "`vibe`     `K!fx` · `K!radio` · `K!247`\n"
+        "`room`     `K!room` · `K!connect` · `K!syncmode` · `K!disconnect` · `K!dj` · `K!nodes`"
     )
     await ctx.send(view=AccentPanel("◈  KOMI  ·  COMMANDS", body, footer="prefix K! or /slash"))
 
@@ -1521,3 +1517,4 @@ async def start_web_server():
 
 
 bot.run(TOKEN)
+
