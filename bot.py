@@ -1345,8 +1345,8 @@ def _pick_active_guild(preferred: int = 0) -> int:
     return bot.guilds[0].id if bot.guilds else 0
 
 
-async def handle_health(_: web.Request):
-    return web.Response(text="Komi is alive")
+async def handle_health(request: web.Request):
+    return web.Response(status=200, text=None if request.method == "HEAD" else "komi-bot alive")
 
 
 async def handle_remote_join(request: web.Request):
@@ -1583,14 +1583,16 @@ async def cors_middleware(request: web.Request, handler):
     else:
         resp = await handler(request)
     resp.headers["Access-Control-Allow-Origin"] = "*"
-    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, HEAD, POST, OPTIONS"
     resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
     return resp
 
 
 async def start_web_server():
     app = web.Application(middlewares=[cors_middleware])
-    app.router.add_get("/", handle_health)
+    for route in ("/", "/health"):
+        app.router.add_route("GET", route, handle_health)
+        app.router.add_route("HEAD", route, handle_health)
     app.router.add_post("/api/join", handle_remote_join)
     app.router.add_get("/api/status", handle_remote_status)
     app.router.add_post("/api/control", handle_remote_control)
