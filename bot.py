@@ -1,4 +1,5 @@
 import os
+import io
 import json
 import re
 import time
@@ -13,6 +14,16 @@ from aiohttp import web
 import discord
 from discord.ext import commands
 import wavelink
+from now_playing_card import render_now_playing_banner
+
+_banner_http: aiohttp.ClientSession | None = None
+
+
+def get_banner_http() -> aiohttp.ClientSession:
+    global _banner_http
+    if _banner_http is None or _banner_http.closed:
+        _banner_http = aiohttp.ClientSession()
+    return _banner_http
 
 # --- ENVIRONMENT CONFIG ---
 TOKEN = os.environ["DISCORD_TOKEN"]
@@ -311,6 +322,7 @@ class PlayerPanel(discord.ui.LayoutView):
         player: wavelink.Player,
         show_progress: bool = False,
         interactive: bool = True,
+        has_banner: bool = False,
     ):
         super().__init__(timeout=None)
         self.guild_id = guild_id
@@ -330,20 +342,32 @@ class PlayerPanel(discord.ui.LayoutView):
         container = discord.ui.Container(accent_color=THEME_COLOR)
 
         thumb_url = track.artwork if (track.artwork and track.artwork.startswith(("http://", "https://"))) else os.environ.get("DEFAULT_ARTWORK_URL", "").strip()
-        header_text = discord.ui.TextDisplay(f"-# {state_tag}\n{headline}\n{subline}")
-        if thumb_url.startswith(("http://", "https://")):
+        if has_banner:
             container.add_item(
-                discord.ui.Section(header_text, accessory=discord.ui.Thumbnail(thumb_url))
+                discord.ui.MediaGallery(
+                    discord.MediaGalleryItem(
+                        media="attachment://komi-nowplaying.png",
+                        description=f"{title} — {artist}",
+                    )
+                )
             )
+            if show_progress:
+                container.add_item(discord.ui.TextDisplay(f"-# {make_progress_bar(player.position, track.length)}"))
         else:
-            container.add_item(header_text)
+            header_text = discord.ui.TextDisplay(f"-# {state_tag}\n{headline}\n{subline}")
+            if thumb_url.startswith(("http://", "https://")):
+                container.add_item(
+                    discord.ui.Section(header_text, accessory=discord.ui.Thumbnail(thumb_url))
+                )
+            else:
+                container.add_item(header_text)
 
         if interactive:
             container.add_item(discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small))
             row = discord.ui.ActionRow()
 
             btn_play = discord.ui.Button(
-                label="â\u2013¶" if player.paused else "\u23f8",
+                label="\u25b6" if player.paused else "\u23f8",
                 style=discord.ButtonStyle.secondary,
             )
             btn_play.callback = self._on_pause_resume
@@ -364,14 +388,14 @@ class PlayerPanel(discord.ui.LayoutView):
             btn_shuffle = discord.ui.Button(label="\u21c4", style=discord.ButtonStyle.secondary)
             btn_shuffle.callback = self._on_shuffle
 
-            btn_stop = discord.ui.Button(label="â\u2013 ", style=discord.ButtonStyle.secondary)
+            btn_stop = discord.ui.Button(label="\u23f9", style=discord.ButtonStyle.secondary)
             btn_stop.callback = self._on_stop
 
             for b in (btn_play, btn_skip, btn_loop, btn_shuffle, btn_stop):
                 row.add_item(b)
             container.add_item(row)
 
-        meta = [requester.lower()]
+        meta = [f"[{title}]({track.uri})" if track.uri else title, requester.lower()]
         if dj:
             meta.append(f"dj {dj['name'].lower()}")
         fx = guild_fx.get(guild_id)
@@ -402,8 +426,10 @@ class PlayerPanel(discord.ui.LayoutView):
         player: wavelink.Player | None = interaction.guild.voice_client
         if not player or not player.current:
             return await interaction.response.send_message(view=SubtleReply("silence in the room."), ephemeral=True)
+        await interaction.response.defer()
         await player.pause(not player.paused)
-        await interaction.response.edit_message(view=PlayerPanel(self.guild_id, player.current, player))
+        view, banner_file = await build_player_panel_payload(self.guild_id, player.current, player)
+        await interaction.edit_original_response(view=view, attachments=[banner_file] if banner_file else [])
 
     async def _on_skip(self, interaction: discord.Interaction):
         player: wavelink.Player | None = interaction.guild.voice_client
@@ -417,9 +443,11 @@ class PlayerPanel(discord.ui.LayoutView):
         player: wavelink.Player | None = interaction.guild.voice_client
         if not player or not player.current:
             return await interaction.response.send_message(view=SubtleReply("silence in the room."), ephemeral=True)
+        await interaction.response.defer()
         order = [wavelink.QueueMode.normal, wavelink.QueueMode.loop, wavelink.QueueMode.loop_all]
         player.queue.mode = order[(order.index(player.queue.mode) + 1) % len(order)]
-        await interaction.response.edit_message(view=PlayerPanel(self.guild_id, player.current, player))
+        view, banner_file = await build_player_panel_payload(self.guild_id, player.current, player)
+        await interaction.edit_original_response(view=view, attachments=[banner_file] if banner_file else [])
 
     async def _on_shuffle(self, interaction: discord.Interaction):
         player: wavelink.Player | None = interaction.guild.voice_client
@@ -430,6 +458,7 @@ class PlayerPanel(discord.ui.LayoutView):
             view=SubtleReply(f"\u21c4  shuffled **{len(player.queue)}** tracks"),
             ephemeral=True,
         )
+        asyncio.create_task(refresh_active_panel(interaction.guild, player))
 
     async def _on_stop(self, interaction: discord.Interaction):
         gid = interaction.guild.id
@@ -442,6 +471,71 @@ class PlayerPanel(discord.ui.LayoutView):
             player.queue.clear()
             await player.disconnect()
         await archive_old_panel(interaction.guild)
+
+
+async def build_player_panel_payload(
+    guild_id: int,
+    track: wavelink.Playable,
+    player: wavelink.Player,
+    *,
+    show_progress: bool = False,
+    interactive: bool = True,
+) -> tuple[PlayerPanel, discord.File | None]:
+    thumb_url = (
+        track.artwork
+        if (track.artwork and track.artwork.startswith(("http://", "https://")))
+        else os.environ.get("DEFAULT_ARTWORK_URL", "").strip()
+    )
+    requester = getattr(track.extras, "requester", None) or "komi"
+    fx_mode = guild_fx.get(guild_id, "off")
+    is_radio = guild_id in guild_autoplay
+    is_247 = guild_id in guild_247
+
+    banner_file: discord.File | None = None
+    try:
+        png_bytes = await render_now_playing_banner(
+            get_banner_http(),
+            title=track.title or "Unknown Track",
+            artist=track.author or "Unknown Artist",
+            duration=format_ms(track.length),
+            thumbnail_url=thumb_url or None,
+            requester=requester,
+            fx_mode=fx_mode,
+            is_paused=player.paused,
+            is_radio=is_radio,
+            is_247=is_247,
+            queue_count=len(player.queue),
+        )
+        banner_file = discord.File(io.BytesIO(png_bytes), filename="komi-nowplaying.png")
+    except Exception as exc:
+        print(f"[Banner Render Error] {exc}")
+
+    view = PlayerPanel(
+        guild_id,
+        track,
+        player,
+        show_progress=show_progress,
+        interactive=interactive,
+        has_banner=banner_file is not None,
+    )
+    return view, banner_file
+
+
+async def refresh_active_panel(guild: discord.Guild | None, player: wavelink.Player | None):
+    if not guild or not player or not player.current:
+        return
+    prev = active_player_msg.get(guild.id)
+    if not prev:
+        return
+    ch = guild.get_channel(prev["channel_id"])
+    if not ch:
+        return
+    try:
+        msg = await ch.fetch_message(prev["message_id"])
+        view, banner_file = await build_player_panel_payload(guild.id, player.current, player)
+        await msg.edit(view=view, attachments=[banner_file] if banner_file else [])
+    except Exception:
+        pass
 
 
 async def send_reply(ctx: commands.Context, text: str, delete_after: float | None = 8, ephemeral: bool = False):
@@ -462,7 +556,7 @@ async def archive_old_panel(guild: discord.Guild):
         return
     try:
         old_msg = await ch.fetch_message(prev["message_id"])
-        await old_msg.edit(view=ArchivedTrackView(prev["title"], prev["artist"], prev["uri"]))
+        await old_msg.edit(view=ArchivedTrackView(prev["title"], prev["artist"], prev["uri"]), attachments=[])
     except Exception:
         pass
 
@@ -686,7 +780,8 @@ async def on_wavelink_track_start(payload: wavelink.TrackStartEventPayload):
         return
 
     await archive_old_panel(guild)
-    msg = await channel.send(view=PlayerPanel(guild.id, payload.track, player))
+    view, banner_file = await build_player_panel_payload(guild.id, payload.track, player)
+    msg = await channel.send(view=view, file=banner_file) if banner_file else await channel.send(view=view)
     active_player_msg[guild.id] = {
         "channel_id": channel.id,
         "message_id": msg.id,
@@ -857,7 +952,10 @@ async def now_playing_cmd(ctx: commands.Context):
     player: wavelink.Player | None = ctx.guild.voice_client
     if not player or not player.current:
         return await send_reply(ctx, "silence in the room.", delete_after=6)
-    await ctx.send(view=PlayerPanel(ctx.guild.id, player.current, player, show_progress=True, interactive=False))
+    view, banner_file = await build_player_panel_payload(
+        ctx.guild.id, player.current, player, show_progress=True, interactive=False
+    )
+    await ctx.send(view=view, file=banner_file) if banner_file else await ctx.send(view=view)
 
 
 @bot.hybrid_command(name="skip", aliases=["s"], description="Skip current track")
@@ -887,6 +985,7 @@ async def pause(ctx: commands.Context):
     player: wavelink.Player | None = ctx.guild.voice_client
     if player and player.playing and not player.paused:
         await player.pause(True)
+        await refresh_active_panel(ctx.guild, player)
         await send_reply(ctx, "\u25c7  paused", delete_after=5)
     else:
         await send_reply(ctx, "silence in the room.", delete_after=5)
@@ -903,6 +1002,7 @@ async def resume(ctx: commands.Context):
     player: wavelink.Player | None = ctx.guild.voice_client
     if player and player.paused:
         await player.pause(False)
+        await refresh_active_panel(ctx.guild, player)
         await send_reply(ctx, "\u25c8  resumed", delete_after=5)
     else:
         await send_reply(ctx, "already rolling.", delete_after=5)
@@ -990,6 +1090,7 @@ async def loop_cmd(ctx: commands.Context, mode: str | None = None):
 
     player.queue.mode = nxt
     lbl = loop_label(nxt)
+    await refresh_active_panel(ctx.guild, player)
     await send_reply(ctx, f"\u21bb  loop **{lbl}**" if lbl == "off" else f"\u21bb  looping **{lbl}**", delete_after=6)
 
 
@@ -1010,6 +1111,7 @@ async def fx_cmd(ctx: commands.Context, preset: str):
     applied = await apply_fx_preset(player, preset)
     if applied is None:
         return await send_reply(ctx, "presets: `slowed` `nightcore` `bass` `8d` `vaporwave` `karaoke` `off`", delete_after=8)
+    await refresh_active_panel(ctx.guild, player)
     msg = "\u2726  filters **cleared**" if applied == "off" else f"\u2726  filter **{applied}** active"
     await send_reply(ctx, msg, delete_after=6)
 
@@ -1029,6 +1131,7 @@ async def autoplay_cmd(ctx: commands.Context):
     player: wavelink.Player | None = ctx.guild.voice_client
     if player:
         player.autoplay = wavelink.AutoPlayMode.enabled if enabled else wavelink.AutoPlayMode.partial
+        await refresh_active_panel(ctx.guild, player)
 
     await send_reply(ctx, "\u2726  **radio** engaged" if enabled else "\u2726  **radio** off", delete_after=6)
 
@@ -1048,6 +1151,7 @@ async def stay_247(ctx: commands.Context):
     player: wavelink.Player | None = ctx.guild.voice_client
     if player:
         player.inactive_timeout = None if enabled else 180
+        await refresh_active_panel(ctx.guild, player)
 
     await send_reply(ctx, "\u221e  **24/7** locked in" if enabled else "\u221e  **24/7** released", delete_after=6)
 
@@ -1089,6 +1193,7 @@ async def shuffle_cmd(ctx: commands.Context):
     if not player or len(player.queue) < 2:
         return await send_reply(ctx, "need at least 2 tracks queued.", delete_after=6)
     player.queue.shuffle()
+    await refresh_active_panel(ctx.guild, player)
     await send_reply(ctx, f"\u21c4  shuffled **{len(player.queue)}** tracks", delete_after=5)
 
 
@@ -1106,6 +1211,7 @@ async def remove_cmd(ctx: commands.Context, position: int):
 
     track = player.queue[position - 1]
     del player.queue[position - 1]
+    await refresh_active_panel(ctx.guild, player)
     await send_reply(ctx, f"\u25c8  dropped **{track.title}**", delete_after=6)
 
 
@@ -1121,6 +1227,7 @@ async def clear_cmd(ctx: commands.Context):
     if not player or player.queue.is_empty:
         return await send_reply(ctx, "already empty.", delete_after=5)
     player.queue.clear()
+    await refresh_active_panel(ctx.guild, player)
     await send_reply(ctx, "\u25c8  queue wiped", delete_after=5)
 
 
@@ -1479,6 +1586,7 @@ async def handle_remote_control(request: web.Request):
             await player.play(track)
         else:
             await player.queue.put_wait(track)
+            asyncio.create_task(refresh_active_panel(guild, player))
         return web.json_response({"ok": True, "action": "play", "title": track.title})
 
     if action == "remove_own" and "index" in data:
@@ -1487,6 +1595,7 @@ async def handle_remote_control(request: web.Request):
             t = player.queue[idx]
             if role in ("vip", "host") or getattr(t.extras, "requester_token", None) == tok:
                 del player.queue[idx]
+                asyncio.create_task(refresh_active_panel(guild, player))
                 return web.json_response({"ok": True, "action": "remove_own"})
         return web.json_response({"error": "Cannot remove that track"}, status=403)
 
@@ -1496,8 +1605,13 @@ async def handle_remote_control(request: web.Request):
 
     if action == "pause" and not player.paused:
         await player.pause(True)
+        asyncio.create_task(refresh_active_panel(guild, player))
     elif action == "resume" and player.paused:
         await player.pause(False)
+        asyncio.create_task(refresh_active_panel(guild, player))
+    elif action == "skip":
+        if player.current:
+            await player.skip(force=True)
     elif action in ("jump", "skip_to") and "index" in data:
         idx = int(data["index"])
         q_items = list(player.queue)
@@ -1515,25 +1629,31 @@ async def handle_remote_control(request: web.Request):
         return web.json_response({"ok": True, "action": "skip_to", "index": idx, "title": chosen.title})
     elif action == "shuffle" and len(player.queue) >= 2:
         player.queue.shuffle()
+        asyncio.create_task(refresh_active_panel(guild, player))
     elif action == "clear":
         player.queue.clear()
+        asyncio.create_task(refresh_active_panel(guild, player))
     elif action == "volume" and "value" in data:
         await player.set_volume(max(0, min(150, int(data["value"]))))
     elif action == "seek" and "ms" in data and player.current:
         await player.seek(int(data["ms"]))
     elif action == "fx" and "preset" in data:
         await apply_fx_preset(player, str(data["preset"]))
+        asyncio.create_task(refresh_active_panel(guild, player))
     elif action == "loop":
         order = [wavelink.QueueMode.normal, wavelink.QueueMode.loop, wavelink.QueueMode.loop_all]
         player.queue.mode = order[(order.index(player.queue.mode) + 1) % len(order)]
-    elif action == "autoplay":
+        asyncio.create_task(refresh_active_panel(guild, player))
+    elif action in ("autoplay", "radio"):
         enabled = gid not in guild_autoplay
         guild_autoplay.add(gid) if enabled else guild_autoplay.discard(gid)
         player.autoplay = wavelink.AutoPlayMode.enabled if enabled else wavelink.AutoPlayMode.partial
+        asyncio.create_task(refresh_active_panel(guild, player))
     elif action == "247":
         enabled = gid not in guild_247
         guild_247.add(gid) if enabled else guild_247.discard(gid)
         player.inactive_timeout = None if enabled else 180
+        asyncio.create_task(refresh_active_panel(guild, player))
     elif action == "stop":
         clear_dj(gid)
         close_guild_room(gid)
